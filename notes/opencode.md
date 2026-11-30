@@ -4,11 +4,11 @@
 |---|---|
 | 协议 | MIT |
 | 主语言 | TypeScript |
-| 笔记基准 | commit `c3532611c7`（2026-11-30） |
+| 笔记基准 | commit `9e65f320a0`（2026-12-01） |
 
 OpenCode 是一个开源的 AI 编码 agent（agent 指能自己连续做事的 AI 助手：读代码、改文件、执行命令、反复检查，而不是一问一答）。它用 TypeScript 写成，运行在 Bun（一个比 Node.js 更快的 JavaScript 运行环境）上，代码在一个 monorepo（单仓库多包，一个仓库里管着35个相对独立的小包）里，仓库处于 2.1 系列。你可以把它理解成 Cursor、Claude Code 的同类，但有两点不同：第一，它不绑定任何模型厂商，OpenAI、Anthropic、DeepSeek、本地模型都能接；第二，整个项目 MIT 协议开源，核心逻辑全部可读。
 
-这份笔记按问题组织，不按 OpenCode 的开发时间线：每个问题讲清它现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。2026 年 10 月，开发已久的 v2 分支整体合入 dev 主干（约 1.9 万条提交、近 8000 个文件），仓库进入 2.0 系列，下文提到文件路径时以 v2 合流后的现状为准。笔记起于 dev 分支 commit `17b7678`（2026-09-21），跟进到 commit `c73a4d4c4d`（2026-11-25）。
+这份笔记按问题组织，不按 OpenCode 的开发时间线：每个问题讲清它现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。2026 年 10 月，开发已久的 v2 分支整体合入 dev 主干（约 1.9 万条提交、近 8000 个文件），仓库进入 2.0 系列，下文提到文件路径时以 v2 合流后的现状为准。笔记起于 dev 分支 commit `17b7678`（2026-09-21），跟进到 commit `9e65f320a0`（2026-12-01）。
 
 ## 它要解决什么问题
 
@@ -27,7 +27,7 @@ AI 写代码这件事，难点从来不只是"模型够不够聪明"，还有一
 
 `serve`、`uninstall`、`plugin` 直接带着参数转发给 TypeScript 的 `opencode`（`crates/service/src/delegate.rs`）。事件流订阅 `/api/event`，第一帧必须是 `server.connected`，静默流被替换、断线重连，事件按小批到达并合并相邻增量，队列有界——满了就重连、在下一个 `server.connected` 上重新同步。客户端本地文件与 TypeScript 客户端逐字节兼容：`cli.json` 的注释与排版必须保住，为此移植了 `jsonc-parser` 用到的那部分（`crates/local/src/jsonc.rs`）。自己的 store 把服务端状态复制一份：`Data` 是一把锁包着的 `State` 的廉价句柄，锁从不跨 `.await` 持有，请求运行在 store 自己的 tokio 运行时上；
 
-每次改动在 `Changes` 里记下碰过什么，flush 拿到修订号、保留最近 256 份，视图按自己看到的修订号取增量（`crates/store/src/changes.rs`），多少视图各自观察都不必共享全量状态。插件运行在它自己的 Bun 进程里，同时也支持 Luau 插件，契约在 `plugin-abi` 与 `docs/plugin-abi.md`；`parity/` 目录用单元快照逐格对照 TypeScript 客户端的渲染，故意不同的地方单独立文件记录。
+每次改动在 `Changes` 里记下碰过什么，flush 拿到修订号、保留最近 256 份，视图按自己看到的修订号取增量（`crates/store/src/changes.rs`），多少视图各自观察都不必共享全量状态。插件运行在它自己的 Bun 进程里；脚本插件（一个带 `plugin.toml` 与 `init.ts` 的目录）则跑在客户端自己的进程里、用受限的 JavaScript，运行时从 Luau 换成了 psychoscript（commit id: d04e56），契约在 `plugin-abi` 与 `docs/plugin-abi.md`；`parity/` 目录用单元快照逐格对照 TypeScript 客户端的渲染，故意不同的地方单独立文件记录。
 
 ## 仓库怎么分工
 
@@ -204,7 +204,7 @@ flowchart TD
 
 ## 会话与上下文
 
-先说数据的形状。一次会话（session）下面是消息（message），消息下面是部件（part）：一条助手消息可能同时包含文本部件、推理部件（模型"思考"过程的文字）、若干工具调用部件；一条用户消息可能带文件附件部件。每个部件有自己的 ID 和状态，工具部件就分 pending（进行中）、completed、error 三态，还记录耗时和截断标记。压缩时"清空某个旧工具的输出"，动的就是单个工具部件的状态字段，消息骨架不动。要回看任何一个动作的来龙去脉，顺着部件查就行。
+先说数据的形状。一次会话（session）下面是消息（message），消息下面是部件（part）：一条助手消息可能同时包含文本部件、推理部件（模型"思考"过程的文字）、若干工具调用部件；一条用户消息可能带文件附件部件。每个部件有自己的 ID 和状态，工具部件就分 pending（进行中）、completed、error 三态，还记录耗时和截断标记。压缩时"清空某个旧工具的输出"，动的就是单个工具部件的状态字段，消息骨架不动。要回看任何一个动作的来龙去脉，顺着部件查就行。归档与输入的关系也定准了（commit id: eed3c2）：归档的会话收到 prompt 或 command 不再自动解档——此前用户输入的路由会顺手把归档会话带回来，自动化、插件、subagent 的进程内 prompt 与合成输入则保持归档；现在两种路径一致，解档是显式动作，隐式的"发条消息就复活"取消。
 
 ### 内置 agent
 
@@ -303,7 +303,9 @@ opencode 对记忆的投入是克制的：不建记忆库、不做自动召回�
 
 **工作区从按项目分开改为全局共享**（commit id: 8caa51）。此前记忆目录按项目 ID 各开一份（`memory/<项目id>/`），技能也跟着项目走、只在项目 overlay 开启时存在；现在全部项目共用同一个 `memory/` 目录，只对单个项目成立的内容由模型放进 `memory/projects/` 子目录，技能统一到全局 `skills/`、跨会话自动加载——使用说明与维护提示词都改成"跨所有项目"的口径，并明确指示按内容归属分流。迁移是自动的：首次运行把旧项目 ID 目录（40 位十六进制命名的遗留目录）里的文件复制进共享目录后删除旧目录；多个位置共享同一记忆目录时，迁移与维护由按目录的信号量串行化，闲置卸载的并发位置不会互相踩踏。这次调整改变了它对"跨项目隔离"这个问题的回答：隔离从存储层的目录硬分离，变成提示词层的约定——让模型自己判断什么值得跨项目保留。
 
-按记忆系统的标准问题看这套机制：分类靠目录约定，memory（含 projects 子目录）、docs、scripts 各管一类；存储形式就是普通文件，使用者可以直接打开、直接修改；写入由模型在使用中完成，外加每日一次的闲置摘要整理；检索没有独立通道，工作区整体作为 LocalSource 注入上下文，模型按需读文件；生命周期只有每日摘要推进，没有过期与删除；跨项目共用一个工作区，项目边界靠 `memory/projects/` 的目录约定与提示词指引维持。它的赌注是文件的可读可改，换来的是没有语义检索、没有相关性过滤。
+**工作区目录改名为 files**（commit id: cf9fcc）。共享工作区的根目录从 `memory/` 改名 `files/`（`packages/core/src/plugin/home-memory.ts`），记忆、docs、scripts 全部搬进去——名字背后是定位的变化：这个目录装的不只"记忆"，还有模型与使用者共同维护的文档和脚本，`files/memory/`（含 projects 子目录）只是其中记忆那一格。使用说明与维护提示词里的路径口径同步更新。
+
+按记忆系统的标准问题看这套机制：分类靠目录约定，files 下的 memory（含 projects 子目录）、docs、scripts 各管一类；存储形式就是普通文件，使用者可以直接打开、直接修改；写入由模型在使用中完成，外加每日一次的闲置摘要整理；检索没有独立通道，工作区整体作为 LocalSource 注入上下文，模型按需读文件；生命周期只有每日摘要推进，没有过期与删除；跨项目共用一个工作区，项目边界靠 `memory/projects/` 的目录约定与提示词指引维持。它的赌注是文件的可读可改，换来的是没有语义检索、没有相关性过滤。
 
 ## 工具系统
 
@@ -357,7 +359,7 @@ Code Mode 的运行环境里有 Bun 自己的文件能力（commit id: 2f20ba）
 
 语言运行时本体不在本仓库（commit id: eb2dfb）：自带语言解释器整体删除约4.7万行（解释器、prelude、bench、disasm、test262 脚本与支持文档），改为依赖 `psychoscript` 包，`codemode` 只保留工具边界与执行接线（`packages/core/src/codemode/tool.ts:130`）。语言本身的迭代与本仓库解耦，代价是调试语言问题需要跨仓库，包版本成为运行时契约的一部分。执行选项还有 `timeout` 与 `background`（commit id: a5fc5f）：`full_codemode` 下 `execute` 接受这两项，默认仍等待 2 分钟，超时后脚本不终止、转为后台 job 并立即返回 job id，完成时通过通知回报；`background: true` 则一开始就不等待。工具描述同步告诉模型"不要轮询"——长脚本不会因为等待超时把正在写的文件丢掉。
 
-脚本对文件的变更被收集成结构化记录（commit id: 8a1501，`packages/core/src/codemode/diffs.ts:9`）：写入复用写权限请求阶段已经算好的 diff；追加只按新增文本行数计数（追加的 diff 起点是空文件）；删除没有 diff，只记状态。额度为50个文件、20万字节 patch，超出的条目只保留计数。收集器在运行中就能通知上层重新投影（commit id: e86058），脚本还在执行时时间线就能显示已经发生的文件差异，未结束时按"运行中"呈现。"强模型才把内置工具放进 Code Mode"的分支已删除（commit id: 439028）：`full_codemode` 下所有模型的内置工具统一通过 Code Mode 暴露，只保留"GPT-5 及以上用 patch、其余用 edit/write"的隐藏规则——不同模型看到的工具清单一致，代价是弱模型也必须走脚本调用。
+脚本对文件的变更被收集成结构化记录（commit id: 8a1501，`packages/core/src/codemode/diffs.ts:9`）：写入复用写权限请求阶段已经算好的 diff；追加只按新增文本行数计数（追加的 diff 起点是空文件）；删除没有 diff，只记状态。额度为50个文件、20万字节 patch，超出的条目只保留计数。收集器在运行中就能通知上层重新投影（commit id: e86058），脚本还在执行时时间线就能显示已经发生的文件差异，未结束时按"运行中"呈现。`agent()` 与 `llm()` 的写死运行上限也撤掉了（commit id: a73b78）：并发与总数限制（agent 并发 16、总数 100，llm 并发 32、总数 500）此前编译在 `packages/core/src/codemode/agents.ts` 的 `LIMITS` 常量里，工具说明还会把上限数值写进提示词——现在常量与信号量整体删除，用量与速率限制成了唯一的自然天花板，说明文字不再预告一个随时会变的数字。跨操作系统的机器路径在 Code Mode 里有了统一处理（commit id: 1dc0e2）：`Bun.Glob` 等文件能力的路径解析经 `EnvironmentPath` 归到目标环境的规则——路径按目标环境的操作系统解释、结果路径按目标环境格式返回，本机 `cwd` 的规则不再错套到配对机器的路径上。"强模型才把内置工具放进 Code Mode"的分支已删除（commit id: 439028）：`full_codemode` 下所有模型的内置工具统一通过 Code Mode 暴露，只保留"GPT-5 及以上用 patch、其余用 edit/write"的隐藏规则——不同模型看到的工具清单一致，代价是弱模型也必须走脚本调用。
 
 会话工具在 Code Mode 里名为 `opencode.session.rename` 与 `opencode.session.move`（commit id: 8e5092，破坏性变更），系统提示里的调用示例同步更新；`Bun.Glob` 扫描的权限动作为 `read`、资源为扫描根目录（commit id: 4122af）——扫描文件本质是读目录，与 glob 工具的权限语义解耦。顶层直接调用的工具与 Code Mode 内的执行在时间线上统一呈现（commit id: 2ae191）：顶层工具调用也记成 `execute` 程序的一段（`packages/core/src/session/runner/step.ts`、`packages/core/src/tool.ts`），时间线不把同一件事按两种形态画成两类条目。
 
@@ -367,7 +369,7 @@ Code Mode 的运行环境里有 Bun 自己的文件能力（commit id: 2f20ba）
 
 ### 内置工具清单与图像生成
 
-内置的工具可以按名字对上（旧注册表 `tool/registry.ts` 的清单，v2 后由核心注册同名单）：`bash`（执行 shell 命令）、`read`、`grep`、`glob`（按文件名模式找文件）、`edit`、`write`、`apply_patch`（打补丁方式改文件）、`webfetch`（抓网页）、`websearch`、`todowrite`（记任务清单，曾被移除，2026-10-20 以实验开关恢复，（commit id: 8f7db1））、`subagent`（派发 subagent）、`skill`（调用技能）、`question`（向用户提问）等。`bash` 的超时语义值得单独记（commit id: b80a38、73abe63ac2）：超时到点时，前台命令转入后台（返回 shell ID、说明里叮嘱"它还在执行时不要另起一份副本"），后台命令则被停止（`packages/core/src/tool/plugin/shell.ts:59`）——默认动作是"交给后台"（曾经的默认是终止重来），模型不必丢弃已完成的部分输出；默认超时 2 分钟（`shell.ts:25` 的 `DEFAULT_TIMEOUT_MS`，设 0 表示不限时）。
+内置的工具可以按名字对上（旧注册表 `tool/registry.ts` 的清单，v2 后由核心注册同名单）：`bash`（执行 shell 命令）、`read`、`grep`、`glob`（按文件名模式找文件）、`edit`、`write`、`apply_patch`（打补丁方式改文件）、`webfetch`（抓网页）、`websearch`、`todowrite`（记任务清单，曾被移除，2026-10-20 以实验开关恢复，（commit id: 8f7db1））、`subagent`（派发 subagent）、`skill`（调用技能）、`question`（向用户提问）等。`bash` 的超时语义值得单独记（commit id: b80a38、73abe63ac2）：超时到点时，前台命令转入后台（返回 shell ID、说明里叮嘱"它还在执行时不要另起一份副本"），后台命令则被停止（`packages/core/src/tool/plugin/shell.ts:59`）——默认动作是"交给后台"（曾经的默认是终止重来），模型不必丢弃已完成的部分输出；默认超时 2 分钟（`shell.ts:25` 的 `DEFAULT_TIMEOUT_MS`，设 0 表示不限时）。超长输出保留头尾两端（commit id: 5b287d）：字节与行数超限的 shell 输出截成"开头一半 + 省略标记 + 结尾一半"（`keepEnds`，各占上限的一半），命令开头（通常带工作目录与错误信息）和结尾（最新结果所在）都不再被中段挤出视野。整文件的写入与编辑串行化（commit id: 9290af）：`write` 走 `fileMutation.withLock`（`packages/core/src/file-write.ts`）持目标文件的变更锁——读现状、授权、提交三步在锁内完成，同一文件的编辑请求不再与整文件重写互相踩踏。
 
 执行命令的环境里还带上了会话身份：当前会话 ID 注入 `OPENCODE_SESSION_ID` 环境变量（`shell.ts:49`、`:391`，（commit id: 5bf661）），脚本不用再从别处猜自己服务的是哪个会话。另一个按情况启用的细节：
 
@@ -398,7 +400,7 @@ opencode 没有单独的 agent team 抽象：并行工作就是多个后台子�
 
 技能的正文与附带文件按"列清单不载内容"处理（commit id: 244491）：技能条目可以只带名字与描述，`content` 字段在加载前是空串（`packages/core/src/skill.ts:124` 的编辑器注释），第一次被用到时才经 `Skill.content()` 读入正文（`:132`），附带文件同样按需读取——一串长技能列表不把全部 SKILL.md 拖进上下文。
 
-技能又多了一个来源：连接的 MCP 服务器（commit id: df7901）。服务器声明的技能按 `<服务器>:<名字>` 注册（`packages/core/src/plugin/mcp-skill.ts:9` 的模块注释），`Mcp.SkillsChanged` 事件到达就触发技能目录重载；正文与附带文件按需经 MCP 读取，每个文件对照服务器声明的尺寸与摘要校验，校验过的文件按摘要驻留内存。`resources` 声明为 dynamic 的技能不进目录——动态清单列不出文件，没有文件清单就无从校验。
+技能又多了一个来源：连接的 MCP 服务器（commit id: df7901）。服务器声明的技能按 `<服务器>:<名字>` 注册（`packages/core/src/plugin/mcp-skill.ts:9` 的模块注释），`Mcp.SkillsChanged` 事件到达就触发技能目录重载；正文与附带文件按需经 MCP 读取，每个文件对照服务器声明的尺寸与摘要校验，校验过的文件按摘要驻留内存。`resources` 声明为 dynamic 的技能不进目录——动态清单列不出文件，没有文件清单就无从校验。使用 MCP 技能的默认权限随后放宽（commit id: d39473）：schema 默认允许不询问，与本地技能默认行为一致——技能只是往上下文注入指令文本，真正的动作仍要过各自的工具权限。MCP 的指引文本也补全了来源（commit id: c5341f）：组装 MCP 指引时把已连接的 client MCP 服务器一并计入，此前只算 opencode 自己作为客户端连接的服务器，反方向（宿主应用经 client MCP 提供的工具）的指引缺席。
 
 shell 工具的结构化结果也说清了"为什么没有退出码"（commit id: dcb24c）：被信号终止、或因超时转入后台的命令没有退出码，结果里直接写明原因，而不是留一个让人猜的空字段。read 工具在超大文件上定位时按逐次放大的块大小跳读（commit id: 4332e2）：找远端行不从固定小块一路扫过去。工具结果里的字段顺序也理过（commit id: 5756d5）：小字段排在大的输出之前，`exitCode` 这类结论字段不必等整段输出读完才出现——模型与流式解析都先拿到关键判据。环境相关的能力查询与事实读取各有一个入口（commit id: d03cb4、cf2d028d82）：文件访问、shell 与搜索统一问环境"你能做什么"，不各自假设本地文件系统的行为。read 工具还有三处细节。部分读取的结果显式化（commit id: d65b5d）：读取被截断或只取了一段时，结果明确标注"这是部分结果"，Code Mode 里的脚本不把半份内容当全文用。文件类型识别对头部被挪过的 PDF 也生效（commit id: ee3326）：`%PDF-` 标记不在字节 0 时，在前 1024 字节内搜索（`packages/core/src/mime.ts:42`，要求标记前是文本、标记后带二进制注释段），一些工具写出的"文本前缀 + PDF"文件不再被误判。实验性的 `cd` 工具进来了（commit id: 6d0431，`packages/core/src/tool/plugin/cd.ts`，machines 旗标后）：切换会话工作目录走工具而不是只有配置，切换本身过权限。截断与返回形状两处上限（commit id: d63a39、816d77）：grep 的输出上限设为 50 KB，超长的单行在预览里注明"还有更多匹配"；read 返回完整行——此前行中间被截断时模型只能重新发起一次更大范围的读取。shell 的运行生命周期在各环境之间统一（commit id: c35326）：远端命令的输出流进目标环境的流，本地与远端不再是两套并行的 shell 执行代码。
 
@@ -415,7 +417,7 @@ shell 工具的结构化结果也说清了"为什么没有退出码"（commit id
 
 搜索（grep、glob、ripgrep）按命中路径所属环境执行（commit id: eb452c）；图像与视频工具按目标路径所属环境执行（commit id: df313c）；Code Mode 的文件访问同样按路径归属（commit id: 3508a0）；read 工具直调环境自己的文件系统函数、不再绕中间层（commit id: a105f5）；formatter 只处理本机的文件，远端环境的文件不送本机格式化器（commit id: 2e7eab）。远端机器（machine）一侧补上了驱动层：主进程经一条自定义的 wire 协议（JSON 消息、字节以 base64 传输）与远端机器上的 worker 进程对话，向它启动进程、转发文件调用（`packages/core/src/machine/driver.ts`，（commit id: 6e6cd0））；
 
-连接丢失后命令的下落有三种如实报法——没发出去、发出去了但下落未知（15 秒宽限后仍无音讯）、worker 重启后进程丢失。机器清单进了数据库（commit id: bf00f5）。文件改写也多了一道保险（commit id: b4d81f）：edit 与 patch 重写文件前检查字节是不是合法 UTF-8——文本解码会把非法字节替换成 U+FFFD，直接重写等于毁掉文件；不合法就报错、文件保持原样，提示改用保字节的工具或先转换编码。机器链路的承载与状态呈现各有更新：机器 WebSocket 支持可休眠的 Durable Object 形态（commit id: 6f46fd），配合按需驱动的空闲后台计时器（commit id: f6e7f8），没有流量时 workerd 的 Durable Object 可以休眠、不为空闲连接付费；每台机器的状态收拢为一个 union 类型（commit id: 39b071），连接类型明确分为 websocket 与 iroh 两种（commit id: 427d8c）、机器 API 类型由 `@opencode/schema` 统一定义（commit id: f825fe）——在线、离线、被拒绝各有各的枚举值，系统提示里只列可用的机器（commit id: 67065）、拒绝时说明原因（commit id: 66867）。跨操作系统的机器路径在 Code Mode 里也能处理（commit id: 67035）；`AGENTS.md` 的发现改走 `Environment.files`，工作区与配对机器上同样生效（commit id: 67038）。
+连接丢失后命令的下落有三种如实报法——没发出去、发出去了但下落未知（15 秒宽限后仍无音讯）、worker 重启后进程丢失。机器清单进了数据库（commit id: bf00f5）。文件改写也多了一道保险（commit id: b4d81f）：edit 与 patch 重写文件前检查字节是不是合法 UTF-8——文本解码会把非法字节替换成 U+FFFD，直接重写等于毁掉文件；不合法就报错、文件保持原样，提示改用保字节的工具或先转换编码。机器链路的承载与状态呈现各有更新：机器 WebSocket 支持可休眠的 Durable Object 形态（commit id: 6f46fd），配合按需驱动的空闲后台计时器（commit id: f6e7f8），没有流量时 workerd 的 Durable Object 可以休眠、不为空闲连接付费；休眠与消息帧随后又整体加固过一轮（commit id: 1b9943）——配置变量校验收紧、Durable Object 存储行为与既有路径一致、机器消息帧的边界补齐，休眠唤醒路径上的隐式假设逐一显式化。每台机器的状态收拢为一个 union 类型（commit id: 39b071），连接类型明确分为 websocket 与 iroh 两种（commit id: 427d8c）、机器 API 类型由 `@opencode/schema` 统一定义（commit id: f825fe）——在线、离线、被拒绝各有各的枚举值，系统提示里只列可用的机器（commit id: 67065）、拒绝时说明原因（commit id: 66867）。移除一台机器时，链路的另一半也负责收尾（commit id: 6bfb66）：peer link（两台机器之间的一条互连）的存活期超过任何一方的 home 连接，被移除机器的对端负责关闭这条链路、最多等 5 秒，等不到就放弃——被移除的机器已经不在了，清理责任落在留守的一方。跨操作系统的机器路径在 Code Mode 里也能处理（commit id: 67035）；机器路径的隔离边界随后又整体收紧了一轮（commit id: 978ed6）——文件访问按目标环境的路径规则解析（规则未知的回退 POSIX）、`~` 展开要求目标环境显式暴露 home、shell 权限与机器工具的路径判定跟随同一套规则，本机 cwd 的假设不再跨环境生效。`AGENTS.md` 的发现改走 `Environment.files`，工作区与配对机器上同样生效（commit id: 67038）。
 
 **另一台电脑成了一个可寻址的执行环境。** 路径里写机器名，文件与 shell 调用经一条加密长连接发到对端 worker，这组能力从路径语法一路建到权限隔离。起点是 `name:/abs` 语法（commit id: 0071de）：解析器只认长度 2 到 63 的小写名字，拒绝 `C:` 这类盘符、URL 与 `//` 开头；命中后把路径指向该机器的 `Environment` 而不是本机文件系统（`packages/core/src/machine/path.ts:22`）。读、写、编辑、补丁与 shell 的 target 都带上 `machine` 字段，shell 的 `~` 保留原样交给远端解析（`file-access.ts:167`、`:213`）。可用机器名作为一条 `core/machines` 指令注入模型上下文（commit id: f898ea，`instructions.ts:9`）：用名字列表作 key 做增量更新，连接掉线不会重复追加，离线机器只在调用时报错，文本明确说明 grep 与 glob 不能跨机器。`name:~/x` 指向该机器的 home（commit id: 5d429b）：home 来自 worker 的 hello 消息（要求绝对 POSIX 路径），只有机器在线时才能解析 `~`，`~user`、`~+` 一律拒绝。Windows 服务器上恢复机器文件名此前用了 `path.join`，跨机器 target 改用 `posix.join`（commit id: 88ebea）。
 
@@ -470,7 +472,7 @@ flowchart TD
 
 "总是允许"对网址类请求存的东西也改准了（commit id: c6df40）：此前每个完整 URL 各存一条规则，批准一次并没有让"同一站点的另一个页面"免问；现在按站点保存——`Permission.site()`（`packages/core/src/permission.ts:91`）从 URL 提取源点，带路径与不带路径各存一条；带凭据或空白字符的站点（`https://opencode.ai@evil.com` 实际访问的是 evil.com）只保存它自己，含 `*` 或 `?` 的写法不提供"总是允许"。
 
-无人值守的运行也有一条明确的裁决规则（commit id: 84e357）：定时检查这类没人回答问题的场合带一份 Unattended 规则（`packages/core/src/permission.ts:64`）——请求会走到"问人"时，规则明说允许才放行、否则直接拒绝，消息写明"需要批准而现场没有人"；配置里的 deny 先于它求值，规则自己变不出一条放行。边界随后堵上一处：权限钩子把 allow 降成 ask 时，无人值守规则必须显式允许这个请求，不再继承钩子降级之前那份 allow（`permission.ts:223` 附近的注释与判定）——否则钩子先放行、无人值守规则搭了便车，等于绕过降级。
+无人值守的运行也有一条明确的裁决规则（commit id: 84e357）：定时检查这类没人回答问题的场合带一份 Unattended 规则（`packages/core/src/permission.ts:64`）——请求会走到"问人"时，规则明说允许才放行、否则直接拒绝，消息写明"需要批准而现场没有人"；配置里的 deny 先于它求值，规则自己变不出一条放行。边界随后堵上一处：权限钩子把 allow 降成 ask 时，无人值守规则必须显式允许这个请求，不再继承钩子降级之前那份 allow（`permission.ts:223` 附近的注释与判定）——否则钩子先放行、无人值守规则搭了便车，等于绕过降级。权限拒绝的理由也不会在工具边界丢失（commit id: 9e65f3）：工具执行抛错时，运行时先从错误里找权限结算（settlement，权限服务给出的拒绝记录），找到就用结算自己的消息与结构包装错误（`packages/core/src/tool/runtime.ts` 的 `settleError`）——权限拒绝到达模型那里时带着"为什么被拒"，被吞成一句通用的执行失败。
 
 ### 规则从哪来
 
@@ -517,7 +519,7 @@ OpenCode 的"开放"分两层：接模型靠插件，扩展行为也靠插件。
 
 **标准接口**。插件实现 `@opencode-ai/plugin` 包定义的 `PluginModule` 接口：一个函数，接收 `PluginInput`（包含调用本机服务的 client、项目目录、`Bun.$` shell 等能力），返回一组 **Hooks**（钩子，程序在特定时机留出的挂载点）。钩子的调用模式很统一：`trigger(名字, 输入, 输出)`，钩子函数原地修改输出对象。已注册的钩子点包括 `tool.definition`（改工具定义）、`experimental.chat.messages.transform`（改发给模型的消息列表）、`experimental.session.compacting`（压缩时注入上下文或替换压缩提示词）等。核心只定义接口、在固定时机调用，具体插件做什么它不管。
 
-**内置认证插件**（`plugin/` 目录）：OpenAI Codex、GitHub Copilot、Modal、GitLab、Poe、Cloudflare（Workers 和 AI Gateway 两种）、Azure、DigitalOcean、Snowflake Cortex、xAI、Cerebras。每家服务商的登录方式不同（API 密钥、OAuth（开放授权协议）网页授权、订阅账号），插件把"怎么登这家"封装掉，用户只需 `opencode auth login` 选一家。
+**内置认证插件**（`plugin/` 目录）：OpenAI Codex、GitHub Copilot、Modal、GitLab、Poe、Cloudflare（Workers 和 AI Gateway 两种）、Azure、DigitalOcean、Snowflake Cortex、xAI、Cerebras。每家服务商的登录方式不同（API 密钥、OAuth（开放授权协议）网页授权、订阅账号），插件把"怎么登这家"封装掉，用户只需 `opencode auth login` 选一家。移除登录时也把远端的授权一并撤销（commit id: a23a3d）：GitLab、xAI 与 DigitalOcean 三家的 sign-in 在删除凭据时向服务商请求 revoke（吊销令牌），本地删了、远端还活着的授权不再留下。
 
 **外部插件**。配置里写 `plugin: ["npm包名"]`，加载器（`loader.ts`）负责从 npm 安装（安装在后台异步进行，不阻塞启动）并加载。加载是严格串行的，注释里写明原因：保证钩子注册和执行顺序在不同运行之间一致。插件加载失败不会弄垮主程序，错误会作为会话事件上报，界面能看到。串行加载也带出一个时序问题：安装是异步的，会话跑起来时插件可能还没就绪——一个依赖插件钩子的会话，头几步就会漏掉插件本该处理的事件。现在每一步执行、每一次工具调用之前都等待插件激活完成（`packages/core/src/session/prompt.ts:38`、`generate.ts:35` 的 `Plugin.awaitActivation`），激活中的钩子不会漏接事件（commit id: b64cc8）。
 
@@ -545,7 +547,7 @@ Console 工作区的事件也能反过来唤醒本地会话（commit id: fa928b 
 
 插件的自动更新范围随后从"`name@latest`"扩到"明确写了跟随目标"的写法（commit id: db2d88）：`@latest`、版本范围、Git 的 `semver:` 范围、远端确认为分支的 Git ref 自动更新；裸包名、其他 dist-tag、Git tag 与 commit 保持已安装版本。Git ref 是否为分支通过 pacote 的 `GitFetcher` 解析结果判断，依赖它缓存的 refs，通常不会再次访问远端（`packages/util/src/npm.ts:45`、`:81`）。检查周期从 48 小时改为 24 小时（commit id: 2c9060）。代价是 Git 分支判定需要一次远端解析，同一周期内每个目标只尝试一次、更新失败不在周期内反复重试。
 
-插件调用的中止语义也定齐了（commit id: 57f83d、883c871683、71324e2063）：走 Promise 的插件 API 调用尊重中止信号——信号触发时调用以信号携带的原因拒绝，不再无限悬挂；中止到达前已经完成并产出错误的调用，错误照常交付，不被迟到的取消吞掉。
+插件调用的中止语义也定齐了（commit id: 57f83d、883c871683、71324e2063）：走 Promise 的插件 API 调用尊重中止信号——信号触发时调用以信号携带的原因拒绝，不再无限悬挂；中止到达前已经完成并产出错误的调用，错误照常交付，不被迟到的取消吞掉。钩子改写过的工具错误也保持形状（commit id: e2350a）：`execute.after` 钩子可以把 `event.error` 替换成普通 Error 或对象展开——那不是可 yield 的 `Tool.Error`，运行时先归一化（`normalizeToolError`，按 message 字段重建）再向上抛，钩子加工过的错误不再以裸对象的形式漏到工具边界外。
 
 ## 标准协议：LSP、ACP 与 MCP
 
@@ -589,7 +591,7 @@ TUI 的实验性 `open_terminal` 走的就是这条路（commit id: 0030a7、453
 
 清单获取绕过 SDK 的工具缓存（`cacheMode: "bypass"`），调用时把该工具的定义随请求带上、只编译这一个；服务端按 SEP-2243 以 -32020 拒绝"请求头与过期定义不符"的调用时，重新拉一次清单、用新定义重试一次（`packages/core/src/mcp/client.ts:41-42`、`:492-498`）。模型请求也肯等还在连接中的服务器一小会儿（commit id: c811c0）：启动宽限 2 秒、从该服务器连接尝试起算，上限统一固定为 2 秒（`packages/core/src/mcp/index.ts:121` 的 `STARTUP_GRACE_MS`，（commit id: 893e8d）、5de6a1399d 两轮收敛定形），`awaitStartup` 把仍在连接的服务器并发等齐（`:799-809`）；每次模型请求组装工具时，`McpTool.flush` 先确认初始注册完成、等宽限内的连接、必要时把注册表追平（`packages/core/src/tool/mcp.ts:26-30`、`:146-154`，`packages/core/src/session/context.ts:132`）——刚起步的 MCP 服务器不再因为慢半拍就从第一次请求里缺席。
 
-stdio（标准输入输出）方式的服务器还换了一层地基：消息分帧不再依赖 MCP SDK 的读缓冲，自己按消息边界切，单条消息上限 16 MiB（`packages/core/src/mcp/stdio.ts:15`，（commit id: 1a443a））。MCP 连接还能跨项目位置共享了（实验开关 `pool: true`，（commit id: 33d52e））：多个位置连同一台服务器时复用一条连接，不必每个位置各自握手；stdio 服务器不回答版本检测时回退到 legacy 读取方式、不再直接失败（commit id: 64ca76）；调用方中途打断时，连接与断开流程也会走完收尾，不留半开的连接（commit id: 88cc1e）。
+stdio（标准输入输出）方式的服务器还换了一层地基：消息分帧不再依赖 MCP SDK 的读缓冲，自己按消息边界切，单条消息上限 16 MiB（`packages/core/src/mcp/stdio.ts:15`，（commit id: 1a443a））。MCP 连接还能跨项目位置共享了（实验开关 `pool: true`，（commit id: 33d52e））：多个位置连同一台服务器时复用一条连接，不必每个位置各自握手；stdio 服务器不回答版本检测时回退到 legacy 读取方式、不再直接失败（commit id: 64ca76）；调用方中途打断时，连接与断开流程也会走完收尾，不留半开的连接（commit id: 88cc1e）。断连也不再连带丢工具：连接掉线或进程重启后，上次列出的工具清单保留在内存并持久保存 30 天（`packages/core/src/mcp/resilience.ts` 的 `SAVED_TTL_MS`），显式禁用或移除服务器才会清掉；下一次工具调用触发按需重连，重试间隔从 1 秒起步、封顶 10 秒，认证失败不进入重试、等凭据变化后再连（commit id: 5ad8ba）——服务器短暂失联时，模型看到的工具清单保持稳定，报错信息也从"请从 /mcps 重连"改为"连接已丢失，下次调用时自动重连"。池化的事件流随之按持有者分域（commit id: 684a89）：共享连接的事件流按每个持有方的声明隔离，一方的订阅不再收到别人的事件。
 
 提示（prompts）清单的刷新也多了一分保守（commit id: c72ce6）：刷新失败不再吞错置空，`state.prompts` 保持旧值——服务器短暂无响应不再让已有的提示清空（`packages/core/src/mcp/connection.ts:121-127`）。工具调用的结果也不再被服务器自己的声明卡住（commit id: 10bc5c）：调用时传给 SDK 的定义不带 `outputSchema`，跳过 SDK 按服务器自报 schema 做的输出校验——服务器返回违反自己声明的结果（比如 Zoom 对一个 204 回空体）时，此前整个调用报失败，已经完成的动作被说成失败（`packages/core/src/mcp/client.ts:522-532`）。
 
@@ -749,11 +751,11 @@ flowchart TD
     ENV["环境变量可换数据源或禁用联网"] -.-> LOCK
 ```
 
-**快照养护从定时任务改成了发布时抓取**（commit id: 5ae201、d5bb993278）。此前的养护是 GitHub Actions 定时任务（每天 12:00 UTC 在发布分支重新生成内置快照文件，工作流 `.github/workflows/models-snapshot.yml`），2026-10 下旬连同 stats/containers 工作流与 OpenCode GitHub Action 一起移除，快照短暂成为"打进程序之后就没人更新"的静态文件。随后发布流阈值补上了新养护：每次发布先抓一次 models.dev 目录（`packages/core/script/update-models-snapshot.ts`，拉不到时保留仓库里现有的快照），抓到的目录作为构建产物传给各构建作业，以 `OPENCODE_MODELS_SNAPSHOT` 环境变量打进程序、取代仓库里的静态快照；构建出的二进制还要过一道冒烟校验（`packages/cli/script/catalog-smoke.ts`）——解码并归一化打包副本，模型总数不得低于一个下限。下限不是要求相等：防的是错误页，或一个仍能解析成功的小对象被当成完整目录。目录读取本身也多了新源（commit id: 65096c）：可以从实验 v2 API 拉目录并转成 v1 形状，只解码 opencode 读的字段，单个模型不合形状就跳过、不拖垮整个目录；打包时丢弃 opencode 从不读的模型字段让副本保持小，其余字段（包括 models.dev 以后新加的）按发布原样保留。运行时获取目录的策略不变：本地缓存 5 分钟、跨进程文件锁、拉不到退回打包副本、后台每 60 分钟刷新。
+**快照养护从定时任务改成了发布时抓取**（commit id: 5ae201、d5bb993278）。此前的养护是 GitHub Actions 定时任务（每天 12:00 UTC 在发布分支重新生成内置快照文件，工作流 `.github/workflows/models-snapshot.yml`），2026-10 下旬连同 stats/containers 工作流与 OpenCode GitHub Action 一起移除，快照短暂成为"打进程序之后就没人更新"的静态文件。随后发布流阈值补上了新养护：每次发布先抓一次 models.dev 目录（`packages/core/script/update-models-snapshot.ts`，拉不到时保留仓库里现有的快照），抓到的目录作为构建产物传给各构建作业，以 `OPENCODE_MODELS_SNAPSHOT` 环境变量打进程序、取代仓库里的静态快照；构建出的二进制还要过一道冒烟校验（`packages/cli/script/catalog-smoke.ts`）——解码并归一化打包副本，模型总数不得低于一个下限。下限不是要求相等：防的是错误页，或一个仍能解析成功的小对象被当成完整目录。目录读取本身也多了新源（commit id: 65096c）：可以从实验 v2 API 拉目录并转成 v1 形状，只解码 opencode 读的字段，单个模型不合形状就跳过、不拖垮整个目录；打包时丢弃 opencode 从不读的模型字段让副本保持小，其余字段（包括 models.dev 以后新加的）按发布原样保留。快照的体积与解码成本随后各压了一刀：打包副本在构建期预编译并 gzip 压缩（commit id: e673cc），运行时解压即用、不必每次冷解码原始 JSON；解析出的目录跨刷新与查询复用（commit id: 095d86），`refresh` 与 `get` 不再各解一份。运行时获取目录的策略不变：本地缓存 5 分钟、跨进程文件锁、拉不到退回打包副本、后台每 60 分钟刷新。
 
 **模型清单开始按类型分层。** 此前目录一律排除非对话模型（realtime、embedding、reranking，见"模型接入"）；现在模型带类型字段，协议可以按类型请求清单——像事件过滤那样列出"所有图像模型"，只挑会话模型的解析逻辑够不到这些条目（commit id: ae876e）。目录提供方随之新增 image 与 decision 两类入口（commit id: b2e4c7）；配置里的自定义模型也能声明类型（commit id: a697f5）：`models` 下给自定义模型配 `type`（如 `"image"`、`"document"`）就按该类型入清单，不配默认按 chat。媒体入口随后新增第三类：视频生成（commit id: 5eac28）。`VideoModel` 是队列式路由（`packages/ai/src/video.ts:23` 的 `QueuedRoute`），操作分四步——start 发起、status 查进度、result 取结果、cancel 取消，参数带画幅比例（`16:9` 到 `auto`）、分辨率（480p 到 4k）与时长；
 
-提供方入口有 Google Gemini Omni、MiniMax、Seedance（火山引擎与 BytePlus）、OpenRouter、xAI 各一套协议模块，早先的 Veo 与 Runway 两套旧协议移除（commit id: 85a043）。MiniMax 的文本生成视频请求没带画幅比例时补一个默认值，不再被服务商以缺参数拒绝（commit id: d33b57）。模型请求的传输也补了一块：提供方可以配客户端证书（commit id: 908d14）——`withTls` 把 `http.tls` 配置经 CurrentTls 服务附加到每个模型请求（`packages/ai/src/route/executor.ts:268-269`），只加在提供方请求的发送处，经同一执行器的普通下载不携带证书。
+提供方入口有 Google Gemini Omni、MiniMax、Seedance（火山引擎与 BytePlus）、OpenRouter、xAI 各一套协议模块，早先的 Veo 与 Runway 两套旧协议移除（commit id: 85a043）。MiniMax 的文本生成视频请求没带画幅比例时补一个默认值，不再被服务商以缺参数拒绝（commit id: d33b57）。模型请求的传输也补了一块：提供方可以配客户端证书（commit id: 908d14）——`withTls` 把 `http.tls` 配置经 CurrentTls 服务附加到每个模型请求（`packages/ai/src/route/executor.ts:268-269`），只加在提供方请求的发送处，经同一执行器的普通下载不携带证书。响应头的等待上限分了型（commit id: 7badd5）：Gemini 与 DeepSeek 的模型放宽到 10 分钟——这两家的深度推理模型首字前的思考时间远超普通 HTTP 超时，窄了会误杀正常请求。
 
 **stats 包**是它家云上的统计服务（嵌套的小 monorepo，分 app/core/server），查询用的是 Cloudflare 的 R2 SQL 服务，有两处讲究的代码（`packages/stats/core/src/r2-sql.ts`）：查询按游标分页（每页 1 万行，超了报错而不是默默截断）；每页的获取单独包了重试，注释写得很直白："只重试这一页；一次瞬时超时不该丢掉整个展示窗口的回填"。重试条件精确到错误码：R2 的临时错误码 40005、HTTP 429、以及一切 5xx 才重试，最多 2 次、间隔从 5 秒起指数增长；语法错误、认证错误一律立刻失败。
 
@@ -761,7 +763,7 @@ Claude Agent 提供方随后补上了账户轮换（commit id: 789f31、3f51686f
 
 Google Interactions 协议支持跨请求续写（commit id: d20509）：服务端可能返回 `requires_continuation` 与 `continuation_token`，客户端带同一个 token 重新发起流式请求；每一跳的输出块 ID 加 hop 前缀避免冲突；用量按跳聚合，输入只取首跳（上下文被重复计费），输出与思考 token 求和，provider metadata 里记录 `requests` 与各跳原始总量；连续三次无进展的重连后放弃，与 Google 官方 SDK 的行为一致（`packages/ai/src/protocols/google-interactions.ts:33`、`:427`）。同一条路径随后补上 safety settings、Gemma 4 的 thinking variants 与 Office 文档 MIME 类型（commit id: 7b6b28、9d754e3e13、5db6221502）。
 
-模型目录的选型多了一条依据（commit id: ec5461）：models.dev 的 `recommended_api` 在旗标后启用，模型声明了推荐 API 且该 API 可加载时优先选它，Vertex 除外（location 与 Express Mode 需要单独处理）；内置快照按"是否使用推荐 API"分两份缓存，因为解码成本高且一个隔离运行时可能承载多个项目位置。`models` 工具的筛选也修准了（commit id: 8c08e8）：浏览时只隐藏同族的旧版本，同一天发布、同族的兄弟型号（不计费版与计费版）都保留，带查询词的搜索不隐藏任何命中。
+模型目录的选型有一条依据（commit id: ec5461）：models.dev 的 `recommended_api`，模型声明了推荐 API 且该 API 可加载时优先选它，Vertex 除外（location 与 Express Mode 需要单独处理）；内置快照按"是否使用推荐 API"分两份缓存，因为解码成本高且一个隔离运行时可能承载多个项目位置。这条选型随后成为默认行为（commit id: 797fa2）——`recommended_api` 实验旗标移除，声明了推荐 API 的模型一律按推荐接入，配置里不再有开关可关。`models` 工具的筛选也修准了（commit id: 8c08e8）：浏览时只隐藏同族的旧版本，同一天发布、同族的兄弟型号（不计费版与计费版）都保留，带查询词的搜索不隐藏任何命中。OpenRouter 的模型清单随后跟着账户走（commit id: f4af85）：拉取清单带上账户偏好过滤，账户里没启用的模型不再出现在目录里。
 
 ## 事件与存储
 
@@ -980,3 +982,4 @@ Windows 上的 pipe 进程改为先以挂起状态创建、加入作业对象（
 - 2026-11-24 基于 commit c7d0d38027 补充：会话工作目录、权限整体禁用判定改为顺序折叠、自动化四处、工具五处、Code Mode 本地 API 、模型服务档位三处、存储、多段快捷键等（75 条提交）。
 - 2026-11-30 基于 commit c3532611c7 补充：记忆工作区跨项目共享与旧目录迁移、机器 Durable Object 休眠与状态 union、Shell 生命周期统一与 grep 50 KB 上限与 read 整行、AGENTS.md 经 Environment.files 发现（305 条提交）。
 - 2026-11-25 基于 commit c73a4d4c4d 补充：权限策略代数与无人值守裁决、技能从 MCP 服务器加载与按需正文、插件自动化与中止语义、环境入口统一与 worker 拉模式与 workerd 工作区保活、Code Mode 拉取与读取五笔、agent 指令、服务档位定价五笔（71 条提交，revert 两笔不计）。
+- 2026-12-01 基于 commit 9e65f320a0 补充：MCP 断连工具保留三十天与指数退避重连、记忆工作区目录改名 files/、MCP 技能默认不问、Luau 换 psychoscript、settleError 权限结算归一、bash 超时头部尾部保留与文件写入锁串行、Code Mode 上限常量删除、EnvironmentPath 跨操作系统、models.dev 预编译 gzip 快照、推荐 API 旗标移除转默认、归档会话不自动解档、OAuth revoke 扩展、插件中止错误归一化、池化事件分域、传输层十分钟 headers、workerd 加固与 peer link 留守方五秒关闭、沙箱收紧（68 条提交）。

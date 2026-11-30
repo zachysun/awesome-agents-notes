@@ -4,11 +4,11 @@
 |---|---|
 | 协议 | MIT |
 | 主语言 | TypeScript |
-| 笔记基准 | commit `ec4f8c0e`（2026-11-30） |
+| 笔记基准 | commit `73076d88`（2026-12-01） |
 
 Pi 是 earendil-works 开源的 AI agent 工具包，TypeScript 写的，monorepo（一个仓库里放多个软件包）组织在 `packages/` 下，现在 12 个包，GitHub 上 star 数很高（旧笔记记录为 10.8 万）。它最出名的产品是 `pi` 这个终端编码 agent——在命令行里对话、读写代码的 AI 助手，同类有 codex、opencode、Claude Code。但它的定位不止于此，README 里的词是 "agent harness"（套件/外壳），意思是给你一套搭 agent 的现成骨架：从统一大模型接口、agent 运行时、终端界面库，到持久化运行时，一层一层都能单独拿出来用。
 
-这份笔记按问题组织，不按 pi 的开发时间线：每个问题讲清 pi 现在是怎么解的、为什么这么解、代价是什么。讲法上，每个特性都从"它面对什么情况"讲起，把一次调用、一次提交、一次崩溃恢复从头走到尾，让不了解这个项目的人也能顺着读完。项目演进过程放在文末修订记录里。笔记起于 commit `c7cdb46`（2026-09-21），跟进到 commit `ec4f8c0e`（2026-11-30）。
+这份笔记按问题组织，不按 pi 的开发时间线：每个问题讲清 pi 现在是怎么解的、为什么这么解、代价是什么。讲法上，每个特性都从"它面对什么情况"讲起，把一次调用、一次提交、一次崩溃恢复从头走到尾，让不了解这个项目的人也能顺着读完。项目演进过程放在文末修订记录里。笔记起于 commit `c7cdb46`（2026-09-21），跟进到 commit `73076d88`（2026-12-01）。
 
 ## 它要解决什么问题
 
@@ -154,7 +154,9 @@ flowchart TD
     USER["用户手动 /compact<br/>可附一句自定义指令"] --> SUM
 ```
 
-手动 `/compact` 可以附一句自定义指令指定摘要侧重点；拆分回合时给前半段单独生成的前缀摘要也用同一句指令（`packages/coding-agent/src/core/compaction/compaction.ts:1078-1080`）。自动模式默认开，两种触发——上下文溢出时（恢复并重试）和接近上限时（提前压缩）。溢出恢复有一条配对规则：失败的那条助手消息和回答它工具调用的工具结果要一起从模型上下文里省略。为什么必须成对？厂商要求对话里的工具调用和工具结果一一对应，只省略助手消息、留下没有配对的工具结果，厂商会拒绝之后的每一个请求（`packages/coding-agent/src/core/agent-session.ts:1239-1272`）。配对关系在投影出的上下文里查找，当前运行和恢复后的会话走同一段逻辑。省略本身不是删除，而是追加一条"上下文编辑"条目（`appendContextEdit(entryId, null)`），历史仍然完整。
+手动 `/compact` 可以附一句自定义指令指定摘要侧重点；拆分回合时给前半段单独生成的前缀摘要也用同一句指令（`packages/coding-agent/src/core/compaction/compaction.ts:1078-1080`）。自动模式默认开，两种触发——上下文溢出时（恢复并重试）和接近上限时（提前压缩）。溢出恢复有一条配对规则：失败的那条助手消息和回答它工具调用的工具结果要一起从模型上下文里省略。为什么必须成对？厂商要求对话里的工具调用和工具结果一一对应，只省略助手消息、留下没有配对的工具结果，厂商会拒绝之后的每一个请求（`packages/coding-agent/src/core/agent-session.ts:1239-1272`）。配对关系在投影出的上下文里查找，当前运行和恢复后的会话走同一段逻辑。省略一个条目时，历史里追加一条"上下文编辑"条目（`appendContextEdit(entryId, null)`），条目仍然完整。哪些服务端拒绝要按"上下文溢出"对待也持续在补（commit id: e2e8a4）：OpenCode 的 Go 路由对超过 48 MiB 的请求体以 HTTP 400 拒绝（错误消息是 `decoded body exceeds 50331648 bytes`），`packages/ai/src/utils/overflow.ts` 的溢出判定把这种形状识别出来——装不下的请求走既有的恢复路径（配对省略再压缩），被当成普通 400 就只会一次次重发同样装不下的请求。
+
+`/tree` 回到历史节点时配套的摘要范围也修准了（commit id: 12a7ca）：对选中的用户消息执行 Summarize 时，需要摘要的条目此前收集到"所选消息"为止，而新的叶子落在它的父节点——被选中的消息刚离开上下文、却没有进任何摘要；现在收集范围跟随新的叶子位置。
 
 运行时层（durable）的触发路径是四条——手动、后台、阻塞、溢出；多个压缩请求并发时用 stale 规则裁决，过期的摘要请求直接作废；`beforeCompact` 钩子让扩展在压缩前介入；阻塞压缩失败判运行失败，不悄悄吞掉。压缩配置可以按模型覆盖（`compaction.modelOverrides`）——大上下文模型和小模型各用各的阈值与范围；还能按会话给（commit id: 922c3f）：`configure({ compaction })` 把设置存进 pi.agent，字段按层解析——会话的模型覆盖、harness 的模型覆盖、会话自身字段、harness 全局策略，模型级压过通用级、会话压过 harness（`packages/durable/src/harness/compaction.ts:269-288`）。一个例外值得注意：会话自己的 `enabled: false` 也压过 harness 的模型覆盖——关压缩不依赖模型。
 
@@ -227,7 +229,7 @@ sequenceDiagram
 
 ### 会话的两种持久形态
 
-产品层的会话是一棵存在 JSONL（JSON Lines，一行一条 JSON）里的树：每条记录有 `id` 和 `parentId`，条目类型分工明确——`message` 对话、`compaction` 压缩、`branch_summary` 分支摘要、`custom`/`custom_message` 扩展状态与注入消息、`label` 书签。重建上下文时从当前叶子往回走到根，取这条路径上的条目再应用最新压缩记录，旧版本自动迁移。`/tree` 命令打开会话树，从任何历史节点继续，等于 git 的"回到某个 commit 另开分支"，但全程在同一个文件里，历史不丢。分支、回溯、书签全部是纯数据操作——比"每次快照整个会话"和"只存线性日志"都干净。
+产品层的会话是一棵存在 JSONL（JSON Lines，一行一条 JSON）里的树：每条记录有 `id` 和 `parentId`，条目类型分工明确——`message` 对话、`compaction` 压缩、`branch_summary` 分支摘要、`custom`/`custom_message` 扩展状态与注入消息、`label` 书签。重建上下文时从当前叶子往回走到根，取这条路径上的条目再应用最新压缩记录，旧版本自动迁移。`/tree` 命令打开会话树，从任何历史节点继续，等于 git 的"回到某个 commit 另开分支"，但全程在同一个文件里，历史不丢。分支、回溯、书签全部是纯数据操作——比"每次快照整个会话"和"只存线性日志"都干净。会话存到哪个目录也由明确的记录决定（commit id: 9063e9）：pi 此前不记"用户是否选了自定义会话目录"，只从路径猜——在 A 项目目录下保存的会话从 B 目录恢复时，存储文件夹还是 A 的默认名，pi 误判成自定义目录，`/new`、`/fork`、`/clone` 会把新会话存进旧项目的文件夹、`/resume` 的列表也只列旧文件夹；现在自定义目录作为会话管理器的一部分保存，判定不再依赖路径推断。
 
 流式响应也能存：pi-ai 的消息帧编码器（`AssistantMessageFrameEncoder`）把一条流式响应压缩成可持久化的帧序列，配套一个纯函数 reducer 能从帧重建完整消息。流式过程中断后恢复，靠的就是它。流式内容写入存储的节奏也可以调（commit id: 6c2fd7）：提交可以标记为延迟持久（`{ persistence: { kind: "deferred", withinMs? } }`，`packages/durable/src/types.ts:1071`）。满足条件的提交（写的是已存在的会话文档、历史取最新、分支取初始）先在内存里生效、监视方立刻看得见，写入存储的动作推迟到下一次读写该文档、文档离开内存、会话关闭，或至多 `withinMs`——默认 `settings.progress.persistWithinMs`，1000 毫秒（`packages/durable/src/harness/agent.ts:37`）。
 
@@ -310,6 +312,8 @@ Windows 上另有一处老问题已处理：子进程管道的读写此前是同
 会话规模上有两处边界处理。超大会话加载此前会抛 `RangeError: Maximum call stack size exceeded`（commit id: cb1205）：`buildContextEntries` 用展开运算把最后一次压缩之后的条目一次性压入数组，参数个数达到约 12 万时超出调用深度上限，此后该会话的上下文重建、用量查询、`--session` 打开全部失败；改为普通循环追加（`packages/coding-agent/src/core/session-manager.ts:512`），条目与顺序不变。Windows 关闭控制台窗口时不再留下没清理的子进程（commit id: 31b407）：三种模式（交互、print、RPC）在所有平台都监听 `SIGHUP`（Windows 上 libuv 在控制台窗口关闭时发出它，之后系统约 5 秒结束进程）；`killTrackedDetachedChildren()` 在 Windows 改为一次 `taskkill /F /T /PID a /PID b ...` 并同步等待（`packages/coding-agent/src/utils/shell.ts:211`，`spawnSync`，2 秒超时），因为原来异步逐进程调用会被紧接着的 `process.exit` 抢先，父进程一死 `taskkill /T` 就找不到 shell 的子进程；交互模式正常退出与 RPC 的 `shutdown()` 在 `dispose()` 之后再终止一次，因为 `dispose()` 只异步启动用户 `!` 命令或 RPC `bash` 命令的终止。
 
 文档写明 Windows 上 `session_shutdown` 只有约 5 秒；`taskkill /T` 找不到父进程已经退出的进程（`bash -c "sleep 300; echo x"` 里的 `sleep`），这一缺口需要作业对象才能解决。
+
+交互模式对"终端消失"的反应也换了做法（commit id: 402b21）：此前 stdin/stdout/stderr 上第一个 EIO、EPIPE、ENOTCONN、ENOTTY 错误就触发 `process.exit(129)`——正在进行的中止回合不保存、扩展收不到 `session_shutdown`（subagent 运行器成了没人管的进程）、写到一半的凭据不等待落库，也没有任何一句话解释 pi 为什么消失。现在终端丢失走一遍完整的优雅关停：保存状态、通知扩展、清理子进程之后再退出，退出码与原因一并交代。Unix 上终端消失通常以 SIGHUP 到达、本来就有关停路径，这条修复针对的是没有 SIGHUP 的情形（孤儿后台任务、被吊销的终端）；Windows 上控制台宿主死亡时没有任何信号，每次 stdout 写入都以 EPIPE 失败、stdin 静默，程序只能在下一次写入时才发觉终端已死。同一层还修了 Windows 远程 shell 的命令传递（commit id: 4b9d05、73076d）：pi-env 守护进程此前以 `bash.exe -c <命令>` 的形态在 Windows 远程上运行命令，Git Bash 背后的 Cygwin 运行时把带引号的参数在 8,186 字符处截断、不带引号的按换行拆分——长命令只执行了一部分还以 0 退出；现在命令经环境变量交给 shell，绕开 argv 的长度与转义限制（`packages/coding-agent/src/utils/shell.ts`、`packages/durable/src/env/node.ts`）。
 
 ## 安全与审批
 
@@ -401,8 +405,6 @@ pi 没有单独的"agent team"抽象。多代理协作由既有机制表达：�
 ### 只读副本
 
 多进程还有一个单向场景：一个进程驱动会话，另一个只看。`HarnessOptions.readOnly`（commit id: be14d9）把 Harness 打开成只读查看器，典型用途是设备上的一份同步副本、只作展示。打开时正在运行的任务直接按已提交接纳——退回 pending 重跑是驱动那头的事；带写的提交在到达存储之前就被 `ReadOnlySession` 错误拒绝（`packages/durable/src/errors.ts:52`），resume 与一切会启动任务的调用同样拒绝（`packages/durable/src/harness/types.ts:666-670`、`scheduler.ts:230-233`）。
-
-## 可观测性
 
 ## 可观测性
 
@@ -600,7 +602,7 @@ store 的 schema 升到第 3 版、给 host 列建索引；单个地址的数据
 
 命名也理了一次（commit id: ff7414）：应用套件的登录会话改名 sign-ins——"session"这个词在 p2 与 p3 里已被 agent 会话占用，套件里的 session 实际是"一个浏览器或设备以某个用户身份的登录"（cookie 或令牌、过期时间、撤销），契约改名 `chord.app.sign-ins`、cookie 名改 `chord-sign-in`，一次登录与一个 agent 会话从词面上分开。
 
-p2 把服务端还需要的会话数据搬进 store（commit id: cc96b4、2e74510d）：会话目录（标题、位置、模型与档位、置顶、归档、`/tree` 分支）此前住在 Chord 之外的独立 SQLite 文件里，会话的导出、导入、删除都带不上它，备份 store 也会丢掉会话清单；现在按 host 键控行的形式进服务端 store，subagent 清单与共享两张表也一并进 store——为整实例备份（outbox 同步到 Radius）做准备。p2 还新增了服务端 artifact（commit id: 6f1a96）：HTML 与 Markdown 工件按会话存进服务端文档，导出、导入、删除与克隆、分叉都随身携带，模型经 `artifact` 命名空间下的一组 code-mode 工具读写，HTML 页面运行在带沙箱的 iframe 里。
+p2 把服务端还需要的会话数据搬进 store（commit id: cc96b4、2e74510d）：会话目录（标题、位置、模型与档位、置顶、归档、`/tree` 分支）此前住在 Chord 之外的独立 SQLite 文件里，会话的导出、导入、删除都带不上它，备份 store 也会丢掉会话清单；现在按 host 键控行的形式进服务端 store，subagent 清单与共享两张表也一并进 store——为整实例备份（outbox 同步到 Radius）做准备。p2 还新增了服务端 artifact（commit id: 6f1a96）：HTML 与 Markdown 工件按会话存进服务端文档，导出、导入、删除与克隆、分叉都随身携带，模型经 `artifact` 命名空间下的一组 code-mode 工具读写，HTML 页面运行在带沙箱的 iframe 里。Markdown 的渲染又补了图（commit id: e32c37）：任何 p2 的 Markdown 里出现的 mermaid 代码块画成 SVG（`src/web/Mermaid.tsx`，与 Markdown 共享渲染器），渲染库是单文件零依赖的 @mermaid-js/tiny 12.4.0、由服务器以 gzip 与永久缓存提供，只有含代码块的页面才加载它、基础包只增约 3.5 KB；安全配置取严格档——strict 安全级、不允许 HTML 标签、压制错误绘图。
 
 p2 的会话组织从平铺列表换成了属主定义的项目（commit id: 5a14e6）：项目是属主手动划分的会话分组，每个项目带一个默认位置，存在服务端 store 的两张表里（项目按位置排序、会话成员关系各一张），旧的项目 JSON 文件与更早的成员关系数据一次性导入；成员关系是显式的——新建会话时选项目、"移动到项目…"动作、侧栏里的拖拽（触屏是长按后拖动）；项目可以改名、换位置、排序、连同会话一起归档（从归档里恢复）与删除；这份契约升到版本 3，版本 1 与 2 仍然服务。位置选择器合成一张面板：各台机器、每台机器上会话用过的五个最近文件夹、可按路径步进点选的文件夹浏览。侧栏状态也已接上（commit id: 653f33、e42343cb、402dc19b）：会话只要有任一对话在运行，侧栏行就显示工作状态；运行中的 subagent 显示在主对话输入框上方；没有会话的项目展开时只翻转折叠箭头。MCP 面板对 OAuth 已失败的服务器补了退出登录与重新登录的入口（commit id: 945cd7）。
 
@@ -629,6 +631,10 @@ p3 应用本体已建到能发布的形态（commit id: 5f89cc，107 个文件�
 **命名查询按状态解析路径**（commit id: d3e330，ERNDL-1290、D125）。命名查询的路径按声明、加载中、失败三种状态解析——提供方以 Chord 自己的 not_ready 失败时，重读会正确失败，不再把失败状态当成可重试的加载中；重启后的旧尝试保留为 Serving 记录，排空期间 `#live()` 不再每次调用都新建对象。
 
 **插件共享条目机制整体移除**（commit id: 8b5da8 附近批次，ERNDL-1305、D149、D152）。`createPlugins` 与 `testPlugin` 的 shared、`<package>/<entry>` 到已加载插件的解析、探查逻辑、包读取器、示例 81 与基准的 shared 用例全部删除——共享条目没有真实使用者；1292 期间的通用构建修复保留，测试改用相对副本重写，插件发现对已消失的目录停止检查。
+
+**授权词汇统一为 ticks，并用类型表达契约当前给了什么**（commit id: 66aed6、c93bf1、05d90f，ERNDL-1244）。对象与家族的授权清单改叫 ticks（此前叫 grants），默认授权相应改名 defaultTicks，引用上的 `granted` 保留；配套的 `withTicks(ref, ...)` 帮助函数按契约当前 ticks 收窄引用的类型——每个位置只保证所有可选 tick 都会给的成员，参数保持元组形状、运行时选择的 tick 用联合类型表达（`packages/chord/src/with-ticks.ts`）；根导出的 `CurrentTicks<C>` 类型回答"这份契约此刻的 ticks 各给了什么"，供按 ticks 收窄引用的帮助函数使用。位置数组的空展开不保证任何成员——`withTicks` 对此有明确的类型约束。
+
+p4 的 things 层成为这些机制最大的验证场（commit id: baab48 起，ERNDL-1244/1245）：kinds 与带 ticks 的 families 建在 Chord 契约上，things 存储按概念拆分、访问索引带对象事实表与 patch 规则、make 路径拒绝时按启动顺序逆序回滚已启动的部分，notes 作为参考 kind、登录（sign-in）、人员与群组（people/groups）以插件形式建在其上；家族成员的身份由名字、版本与声明指纹构成，一个插件以 `thingFamilyMemberServer(host, Member, part)` 为每个成员供一份对象——同名竞争的声明拒绝加载、名字空出后接管，成员的卸装重装与配置迁移也走家族成员的版本。配套的 things 基准对照裸 admission 与 p3 的 things 插件测量持有、读取、变更、工作区创建与移除等场景的耗时与堆。
 
 有一批功能合入后又回退，HEAD 不含：无状态 MCP 协议（2026-07-28 形态）整体回退（commit id: d9ebb41 的同批 revert，`Revert "feat(mcp,coding-agent): support the stateless MCP protocol"`）；转录通知的默认显示也回到关闭（commit id: e24c9d）。
 
@@ -736,3 +742,4 @@ evals 是行为评测——用真实任务考察 agent 表现，不是玩具基�
 - 2026-11-24 基于 commit 7135638709 补充：分类器协议、p2 备份搬成插件、Wayland 剪贴板显式指定文本类型、超宽 Mermaid 图给出未渲染原因、p2 用 Cmd/Ctrl+Shift 切下一个会话（31 条提交）。
 - 2026-11-30 基于 commit ec4f8c0e 补充：chord 后随成员 listOf/whileFollowed、worker 上报运行集与 rollout 增量发送、命名查询按状态解析、插件共享条目移除、p3 listOf 全量与内存基准（957 条提交，revert 7 笔不计）。
 - 2026-11-25 基于 commit c11a73bf 补充：SSE 解码统一与线性读取、错误响应上报 onResponse、模型目录五笔（Claude thinking 查 models.dev、Gemini xhigh、Copilot 决策模型、OpenRouter 两笔）、启动对话框按程序状态上报、p2 备份 paused 契约、输出文件写失败不崩溃（23 条提交）。
+- 2026-12-01 基于 commit 73076d88 补充：终端丢失优雅关停替代退出码 129、Windows bash 命令经环境变量传递避开 Cygwin 截断、会话目录显式记录、OpenCode Go 48 MiB 溢出判定沿用、/tree Summarize 范围跟随压缩状态、chord ticks 词汇统一与 CurrentTicks 类型、p4 things 层（families/ticks/access index/sign-in/people）、p2 mermaid 按需加载与 strict 沙箱（340 条提交，p4 插件开发评审轮次由概述段涵盖）。
