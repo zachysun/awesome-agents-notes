@@ -4,19 +4,42 @@
 |---|---|
 | 协议 | MIT |
 | 主语言 | TypeScript |
-| 笔记基准 | commit `c11a73bf`（2026-11-25） |
+| 笔记基准 | commit `ec4f8c0e`（2026-11-30） |
 
 Pi 是 earendil-works 开源的 AI agent 工具包，TypeScript 写的，monorepo（一个仓库里放多个软件包）组织在 `packages/` 下，现在 12 个包，GitHub 上 star 数很高（旧笔记记录为 10.8 万）。它最出名的产品是 `pi` 这个终端编码 agent——在命令行里对话、读写代码的 AI 助手，同类有 codex、opencode、Claude Code。但它的定位不止于此，README 里的词是 "agent harness"（套件/外壳），意思是给你一套搭 agent 的现成骨架：从统一大模型接口、agent 运行时、终端界面库，到持久化运行时，一层一层都能单独拿出来用。
 
-这份笔记按问题组织，不按 pi 的开发时间线：每个问题讲清 pi 现在是怎么解的、为什么这么解、代价是什么。讲法上，每个特性都从"它面对什么情况"讲起，把一次调用、一次提交、一次崩溃恢复从头走到尾，让不了解这个项目的人也能顺着读完。项目演进过程放在文末修订记录里。笔记起于 commit `c7cdb46`（2026-09-21），跟进到 commit `c11a73bf`（2026-11-25）。
+这份笔记按问题组织，不按 pi 的开发时间线：每个问题讲清 pi 现在是怎么解的、为什么这么解、代价是什么。讲法上，每个特性都从"它面对什么情况"讲起，把一次调用、一次提交、一次崩溃恢复从头走到尾，让不了解这个项目的人也能顺着读完。项目演进过程放在文末修订记录里。笔记起于 commit `c7cdb46`（2026-09-21），跟进到 commit `ec4f8c0e`（2026-11-30）。
 
 ## 它要解决什么问题
 
-做一个编码 agent，绕不开四件事：接模型、跑工具循环、做终端界面、存会话。市面上每个产品都自己造一遍轮子，而且造法互相不兼容。pi 的做法是把这四件事拆成独立的库，每一层都能单独用：只想要"一套代码调所有大模型"，用 `pi-ai`；想要"能调工具、能出流式事件的 agent 引擎"，用 `pi-agent-core`；想要终端里的 AI 编程助手，装 `pi-coding-agent`，也就是 `pi` 命令；想自己写界面，用 `pi-tui`。
+做一个编码 agent，绕不开四件事：接模型、驱动工具循环、做终端界面、存会话。市面上每个产品都自己造一遍轮子，而且造法互相不兼容。这一章回答的问题是：pi 把这四件事拆成了什么、每一层能不能单独用。它的做法是全部拆成独立的库：只想要"一套代码调所有大模型"，用 `pi-ai`；想要"能调工具、能出流式事件的 agent 引擎"，用 `pi-agent-core`；想要终端里的 AI 编程助手，装 `pi-coding-agent`，也就是 `pi` 命令；想自己写界面，用 `pi-tui`。
 
-同时它对"agent 该长什么样"有一套明确的态度：核心保持极简，别人家内置的功能——subagent（派出去干子任务的独立 agent 实例）、计划模式、权限弹窗、记忆——它一概不做，改用扩展机制让你自己搭，或者"让 pi 自己给自己写扩展"。这个取舍是否合理见仁见智，但好处很具体：核心代码少、行为可预期、想改哪里都有明确的挂载点。
+拆分的约束是它对"agent 该长什么样"有一套明确的态度：核心保持极简，别人家内置的功能——subagent（派出去处理子任务的独立 agent 实例）、计划模式、权限弹窗、记忆——它一概不做，改用扩展机制让你自己搭，或者"让 pi 自己给自己写扩展"。这个取舍是否合理见仁见智，但好处很具体：核心代码少、行为可预期、想改哪里都有明确的挂载点。
 
 ## 12 个包怎么分工
+
+下面这张表回答的是：pi 的 12 个包各自负责什么、成熟到什么程度。读表的钥匙是依赖方向：包之间的依赖是单向的，下层不知道上层的存在——这决定了改任何一层时，需要担心的影响范围在哪里。
+
+| 包 | 一句话职责 | 成熟度 |
+|---|---|---|
+| `ai` (pi-ai) | 统一多厂商大模型 API | 核心，已发布 |
+| `schema` (pi-schema) | 无依赖的 JSON Schema 构建器与无 eval 的校验器，也能为 TypeBox 写的 schema 推静态类型 | 已被 ai、agent、durable、chord 采用 |
+| `agent` (pi-agent-core) | agent 循环与工具调用（瘦身后只剩 Agent、循环、代理流和类型） | 核心，已发布 |
+| `coding-agent` (pi-coding-agent) | `pi` 命令本身：交互式编码 agent CLI | 核心，已发布 |
+| `tui` (pi-tui) | 终端 UI 库，特色是差分渲染 | 核心，已发布 |
+| `telemetry` (pi-telemetry) | 与厂商无关的可观测性契约 | 已发布 |
+| `durable` (pi-durable) | 持久化的会话/任务/文档运行时（内部代号 Pico） | 演进中 |
+| `env` (pi-env) | SSH 远程执行环境，配一个 Rust 守护进程 | 新独立 |
+| `chord` | 应用组合运行时 | 独立项目，只依赖 pi-schema 与 pi-telemetry |
+| `codemode` | 沙箱化的 JavaScript 执行环境，脚本唯一的能力是调用注入的工具 | 服务于 coding-agent |
+| `mcp` | 独立的 MCP 客户端包 | 服务于 coding-agent |
+| `evals` | Pi 编码 agent 的行为评测 | 内部工具 |
+
+依赖关系具体是：coding-agent 指向 agent-core 再指向 ai；durable 引用 chord 的类型与 delta、ai 的类型；chord 只依赖 schema 与 telemetry；telemetry 被 ai 和 agent-core 引用，自己不依赖它们。`schema` 包给的是"底下再垫一层"：自己无任何依赖，位置在 pi-ai 与 chord 之下、两者互为兄弟。schema 对 TypeBox 的替换已经完成（commit id: 6536f8、be039fb3，决定记录 `packages/chord/docs/decisions.md:2130-2139`）：ai、agent-core、durable 与 chord 的运行时依赖里都是 `@earendil-works/pi-schema`（各自 `package.json` 的 dependencies），TypeBox 在 pi-ai 退为开发依赖（`packages/ai/package.json:104`），主入口也不再导出 `Type`/`Static`/`TSchema`。
+
+pi-schema 自身的能力面：与 TypeBox 的能力差已补齐（commit id: af79b0）——`unsafe<T>()` 为任意 schema 附加静态类型、`recursive<T>()` 用 $defs 加根 $ref 表达递归类型、`Validator.validate()` 只查错误不做强制转换、新增 `bigint()` 与 `equal`（deepEqual）；校验与强制转换支持 BigInt 与 Undefined，`Static` 支持 Enum、Tuple、BigInt、Undefined（`packages/schema/src/builders.ts:162`、`:177`）。数值检查收紧为 `Number.isFinite`，NaN 与 Infinity 不再通过 num（commit id: 55a5c6，`packages/schema/src/checks.ts:10`）。单向依赖的好处因此是具体的：你在 `pi-ai` 里改一个协议实现，不用关心上面两层会受什么影响——它们只用统一的接口。
+
+有两个边界值得单独说：chord 的运行时只依赖自己的 delta 模块与 Node/浏览器内置能力，外加这两个 Pi 包（`packages/chord/docs/design.md`），任何应用都能拿去用；agent-core 在 2026-10-01 做过一次大瘦身，实验性 harness、会话存储、压缩、技能全移出去了，包里只剩 `Agent`、循环、代理流和类型——连 SQLite 后端都单独分包过，就是为了不拖上需要编译本地 C 代码的原生依赖，如今这个顾虑随存储一并移交 durable。这种"每个包各管一摊、依赖只朝一个方向流"的布局，跟 opencode 的 monorepo 思路一致，是大型 TypeScript 项目的常见章法。
 
 | 包 | 一句话职责 | 成熟度 |
 |---|---|---|
@@ -41,13 +64,15 @@ Pi 是 earendil-works 开源的 AI agent 工具包，TypeScript 写的，monorep
 
 ## 主轴：进程随时会死，任务怎么接着跑
 
-大多数 agent 项目没有认真对待一个问题：进程死了，任务怎么办。常见的场景是：任务跑一半终端关了、机器休眠了、部署重启了，回来发现活儿没了。聊天式的 agent 无所谓，用户重开一个会话就行。但 pi 的定位是 harness，给长跑的 agent 搭骨架：一个自主任务可能跑几个小时、几天，中间宿主进程因为部署、崩溃、休眠随时消失。这时问题就来了：活干到哪了？从哪接着干？"三小时后重试"这种等待谁来记得？进程都不在了，谁负责叫醒它？
+大多数 agent 项目没有认真对待一个问题：进程死了，任务怎么办。常见的场景是：任务进行到一半终端关了、机器休眠了、部署重启了，回来发现活儿没了。聊天式的 agent 无所谓，用户重开一个会话就行。但 pi 的定位是 harness，给长时间运行的 agent 搭骨架：一个自主任务可能运行几个小时、几天，中间宿主进程因为部署、崩溃、休眠随时消失。这时问题就来了：活做到哪了？从哪里继续？"三小时后重试"这种等待谁来记得？进程都不在了，谁负责叫醒它？
 
 pi 对这个问题给出了一条贯穿全部包的答案：**把执行过程变成提交日志**。agent 的每一步——一条输入、一次工具调用、一个任务状态变更——都作为不可变条目原子地写进存储；进程回来后重放日志，就知道从哪继续。这个决策派生出几件事：等待本身是持久状态（任务带着检查点睡在数据库里，进程死了也不丢）；定时可以外包给宿主（Cloudflare 的 alarm 这类机制负责按点唤醒）；连 trace——一次执行的观测轨迹——也随任务持久化，崩溃不断链。"持久化与恢复"一节是这条主轴的完整展开，其余各节讲到的机制（流式响应怎么存、压缩怎么触发、定时怎么外包）都可以回溯到这条主轴上。
 
-**分类器成了目录里的一类一等模型，协议也有了。** 新增 `pi-classifier` 协议：单个 `POST <baseUrl>/classify`，请求体是模型、上下文与选项，响应是答案与可选用量（commit id: c2f3a5）。实现逐字段校验答案：选择题必须命中给定的候选、概率与置信度必须在 0 到 1 之间、分数必须在合法区间，任一不符即整体失败、不做部分接受（`packages/ai/src/api/pi-classifier.ts:151`）；用量缺失时用既有计价函数补算。Radius 提供方的 `/v1/config` 里的 `classifiers[]` 解析成分类器模型，`getModels()` 仍只返回聊天模型，另给 `getAllModels()` 与 `classify()`；离线时分类器随凭据一起持久化与恢复（commit id: f25aec，`packages/ai/src/providers/radius.ts`）。
+主轴之下还有一组配套的判定与协议工作，这一章一并记录：模型目录里的分类器协议、供应商错误的可重试判据、协议兼容与凭据状态判据。
 
-供应商错误的分类这一轮补齐了三处判据漏洞。Google 生成式接口与 Vertex 在没有任何候选、也没有结束原因时，保留提示词被拦截的原因与安全评分、格式化成明确错误（commit id: 117eac，`packages/ai/src/api/google-shared.ts:503`）——这类错误不再被当成可重试的空流，真正的中断则报出收到的块数。Mistral 不再在错误消息里附加"服务器错误"，可重试判定移到共享的重试模式表、适配器只报告事实（commit id: 4f3d2b，`packages/ai/src/utils/retry.ts:131`）。重试表新增 "rate increased too quickly"，覆盖 Codex 的 429 与 Qwen 的同类措辞（commit id: 0888fd，`retry.ts:50`）。Codex 的思考等级也固定成初始选择（commit id: a588a7）：输入、顶层工具与等级基线合并进请求准备，从保留的回复里重建基线、只在等级真的变化时追加更新（`packages/ai/src/api/openai-responses-shared.ts:204`、`:296`）——这样既保住提示词缓存与前缀续接，也避开"先发中档再发高档更新"导致的推理缺失。
+**分类器成了目录里的一类一等模型，协议也有了。** `pi-classifier` 协议是单个 `POST <baseUrl>/classify`，请求体是模型、上下文与选项，响应是答案与可选用量（commit id: c2f3a5）。实现逐字段校验答案：选择题必须命中给定的候选、概率与置信度必须在 0 到 1 之间、分数必须在合法区间，任一不符即整体失败、不做部分接受（`packages/ai/src/api/pi-classifier.ts:151`）；用量缺失时用既有计价函数补算。Radius 提供方的 `/v1/config` 里的 `classifiers[]` 解析成分类器模型，`getModels()` 仍只返回聊天模型，另给 `getAllModels()` 与 `classify()`；离线时分类器随凭据一起持久化与恢复（commit id: f25aec，`packages/ai/src/providers/radius.ts`）。
+
+供应商错误的分类覆盖三处此前漏判的情形。Google 生成式接口与 Vertex 在没有任何候选、也没有结束原因时，保留提示词被拦截的原因与安全评分、格式化成明确错误（commit id: 117eac，`packages/ai/src/api/google-shared.ts:503`）——这类错误不再被当成可重试的空流，真正的中断则报出收到的块数。Mistral 不再在错误消息里附加"服务器错误"，可重试判定移到共享的重试模式表、适配器只报告事实（commit id: 4f3d2b，`packages/ai/src/utils/retry.ts:131`）。重试表新增 "rate increased too quickly"，覆盖 Codex 的 429 与 Qwen 的同类措辞（commit id: 0888fd，`retry.ts:50`）。Codex 的思考等级也固定成初始选择（commit id: a588a7）：输入、顶层工具与等级基线合并进请求准备，从保留的回复里重建基线、只在等级真的变化时追加更新（`packages/ai/src/api/openai-responses-shared.ts:204`、`:296`）——这样既保住提示词缓存与前缀续接，也避开"先发中档再发高档更新"导致的推理缺失。
 
 协议兼容三处：非严格 Anthropic 工具保留声明的 `$schema`，Draft 7 的元组写法不会在裁剪根关键字时丢掉方言（commit id: 4245b0，`packages/ai/src/api/anthropic-messages.ts:1913` 附近）；Cloudflare Workers AI 的四个模型打开"助手内容不可为 null"，只有工具调用的助手消息发送空字符串（commit id: b8be10）；MCP 客户端把服务器回显的十进制字符串 id 归一化成整数再匹配，进度令牌同样处理，服务器发来的请求 id 保持原样（commit id: c717e6，`packages/mcp/src/protocol/jsonrpc.ts:7`）。凭据状态的判据也统一了（commit id: 585648、71356387）：存储型凭据解析失败报告为未配置，登录状态改成"已配置或缺解"的标签联合并显示"存储的密钥未能解析"；写入 `!command` 键时丢弃该命令的缓存结果，让紧随其后的可用性刷新真正重跑命令，但读取路径不会重跑命令、失败的 `!command` 也不会每次查凭据都阻塞（`packages/coding-agent/src/core/model-runtime.ts:655`–`:661`）。
 
@@ -67,45 +92,73 @@ flowchart TD
 
 最底层的每个协议模块只导出 `stream` 和 `streamSimple` 两个函数，职责单一：把统一格式翻译成该协议的实际请求，再把厂商的流式响应翻译回统一的事件流。中间层的 Provider 是一个运行时单元，拥有三样东西：模型目录（这家有哪些模型、各自什么参数）、认证方式（怎么证明"你有权调用"）、所用实现（走上面哪个协议模块）。最上层的 Models 注册多个 provider，按 `(provider, model id)` 路由每次请求。这个结构就像万能转换插头：你手上是各国插头（各家 API），墙上是一个统一插座（pi-ai 的统一格式），中间每种插座标准配一个转换头。换模型改一行配置，业务代码不动。
 
-分层之外，这个库更值得看的是对协议差异的处理。"兼容 OpenAI 协议"只是大体兼容，细节千差万别：有的服务器不认识 `developer` 角色，有的不支持 `reasoning_effort` 参数，思考模式的参数格式有十来种写法（光 `thinkingFormat` 一项就列出 openai、deepseek、qwen、zai 等十余种）。pi-ai 把这些差异收敛成一个 `compat` 标志对象，对已知厂商按 baseUrl 自动检测，未知端点允许手工覆盖。这是"统一接口"要付的真实成本：它没有假装各家差异能被一个漂亮接口吸收，而是把真实差异显式建模成配置——抽象统一的那部分，把不统一的暴露出来。
+分层之外，这个库更值得看的是对协议差异的处理。"兼容 OpenAI 协议"只是大体兼容，细节千差万别：有的服务器不认识 `developer` 角色，有的不支持 `reasoning_effort` 参数，思考模式的参数格式有十来种写法（光 `thinkingFormat` 一项就列出 openai、deepseek、qwen、zai 等十余种）。pi-ai 把这些差异收敛成一个 `compat` 标志对象，对已知厂商按 baseUrl 自动检测，未知端点允许手工覆盖。这是"统一接口"要付的真实成本：它没有假装各家差异能被一个漂亮接口吸收，而是把真实差异显式建模成配置——抽象统一的那部分，把不统一的暴露出来。指令角色的默认值是这类差异的一个具体案例（commit id: b82477）：`openai-completions` 此前默认发 `developer` 角色，只有 `api.openai.com` 之外的一批供应商靠手写 `supportsDeveloperRole: false` 逐家排除——Groq 上的 Qwen 聊天模板直接拒绝 `developer`，而 models.dev 不记录某个模型接受哪种角色，目录自己判断不了。现在默认改为 `system`，只有 `api.openai.com` 保持 `developer`（`openai-completions.ts:1641-1648` 的 `detectCompat`），目录里那批冗余的排除行随之删除；已发布客户端仍把默认值当 `true`，所以目录的 `MINIMUM_PI_VERSION` 提到 1.5.3（`scripts/model-catalog-minimum-version.mjs:11`），老客户端不会读到删掉排除行的新目录后把 `developer` 发给拒绝它的宿主。同一类处理还有两处：空工具数组（commit id: 7a6bd5）——请求没有工具但历史里有工具调用时，openai-completions 此前固定发 `"tools": []`（为旧版 LiteLLM 前置 Anthropic 加的规避），新版 vLLM 会拒绝整个请求，现在默认省略该字段，仍需要的部署用 `compat.requiresToolsWithToolHistory` 开回来（`packages/ai/src/api/openai-completions.ts:852`）；Gemini 的版本识别（commit id: fe8a6f）——不再要求 ID 以 `gemini-` 开头，正则改为 `/gemini(?:-live)?-(\d+)/`（`packages/ai/src/api/google-shared.ts:176`），带前缀的 Gemini 3 及以上因此获得严格工具模式、工具调用 ID 与多模态函数响应，两种 Google API 另加 `compat.supportsStrictMode`（`google-shared.ts:467`），用于 ID 里完全没有版本号的模型。
 
-空工具数组的处理也是这一类（commit id: 7a6bd5）：请求没有工具但历史里有工具调用时，openai-completions 此前固定发 `"tools": []`（为旧版 LiteLLM 前置 Anthropic 加的规避），新版 vLLM 会拒绝整个请求——现在默认省略该字段，仍需要的部署用 `compat.requiresToolsWithToolHistory` 开回来（`packages/ai/src/api/openai-completions.ts:852`）。指令角色的默认值也换了（commit id: b82477）：`openai-completions` 此前默认发 `developer` 角色，只有 `api.openai.com` 之外的一批供应商靠手写 `supportsDeveloperRole: false` 逐家排除——Groq 上的 Qwen 聊天模板直接拒绝 `developer`，而 models.dev 不记录某个模型接受哪种角色，目录自己判断不了。
+本章余下的机制按主题分节：流式事件与错误判定、模型目录、认证与凭据、思考等级、约束采样、工具参数转换、请求头、回退与虚拟模型。
 
-现在默认改为 `system`，只有 `api.openai.com` 保持 `developer`（`openai-completions.ts:1641-1648` 的 `detectCompat`），目录里那批冗余的排除行随之删除；已发布客户端仍把默认值当 `true`，所以目录的 `MINIMUM_PI_VERSION` 提到 1.5.3（`scripts/model-catalog-minimum-version.mjs:11`），老客户端不会读到删掉排除行的新目录后把 `developer` 发给拒绝它的宿主。Gemini 的版本识别不再要求 ID 以 `gemini-` 开头（commit id: fe8a6f）：正则改为 `/gemini(?:-live)?-(\d+)/`（`packages/ai/src/api/google-shared.ts:176`），带前缀的 Gemini 3 及以上因此获得严格工具模式、工具调用 ID 与多模态函数响应；两种 Google API 另加 `compat.supportsStrictMode`（`google-shared.ts:467`），用于 ID 里完全没有版本号的模型。
+### 流式事件、错误判定与重试
 
-其他几个设计点，按一次调用会碰到的顺序展开：
+**流式事件是一条统一的序列**：`start → text_delta / thinking_delta / toolcall_delta… → done`。工具调用的参数边到边解析（partial JSON，参数还没到齐就开始解析已到的部分），UI 可以在参数没到齐时就显示"正在写哪个文件"。解析由专门的增量解析器承担（commit id: f715a1，修 #9265）：`StreamingJsonParser` 与 `ToolCallArgumentsStream`（`packages/ai/src/utils/streaming-json.ts:109`、`:452`）把每个参数增量只读一次，成本与总长度成线性；解析状态（半截 JSON、参数草稿、流序号）不再附着在消息内容块上；九个协议实现、pi-messages 与 faux provider 全部走它。错误约定同样是确定的：流开始后不抛异常，失败（包括用户取消）一律以 `error` 事件和最终消息的 `stopReason` 传达，已生成的部分照常保留，还能接回上下文继续问。调用方因此不用在"流式读取"和"异常捕获"两套逻辑之间反复横跳。
 
-- **流式事件是一条统一的序列**：`start → text_delta / thinking_delta / toolcall_delta… → done`。工具调用的参数边到边解析（partial JSON，参数还没到齐就开始解析已到的部分），UI 可以在参数没到齐时就显示"正在写哪个文件"。解析本身换成了专门的增量解析器（commit id: f715a1，修 #9265）：`StreamingJsonParser` 与 `ToolCallArgumentsStream`（`packages/ai/src/utils/streaming-json.ts:109`、`:452`）把每个参数增量只读一次，成本与总长度成线性；解析状态（半截 JSON、参数草稿、流序号）不再挂在消息内容块上；九个协议实现、pi-messages 与 faux provider 全部走它。错误约定也定死了：流开始后不抛异常，失败（包括用户取消）一律以 `error` 事件和最终消息的 `stopReason` 传达，已生成的部分照常保留，还能接回上下文继续问。调用方因此不用在"流式读取"和"异常捕获"两套逻辑之间反复横跳。哪些失败算"值得重试"的判定也在补齐（commit id: 9b88b9、4699b5b2）：有的网关用 `{"type":"error","error":{"type":"api_error","message":"Connection closed."}}` 中途断流，有的错误消息只带 Node 套接字错误码（`read ECONNRESET`、`write EPIPE`、`connect ETIMEDOUT …`，ETIMEDOUT 连空格都没有），两者此前都不匹配重试模式、回合直接报错收场；现在 `RETRYABLE_PROVIDER_ERROR_PATTERN`（`packages/ai/src/utils/retry.ts:37`）补上了 `connection.?closed`（`:76`）与裸套接字错误码分支（`:86`）。这张模式表随后又扩了三批：Cloudflare 525 与已有的 520、524 并列（`:52`）——Cloudflare 与源站之间的 TLS 握手失败通常是源站重启造成的短暂状态（commit id: fb62c0）；网关在 SSE 里发出、没有 HTTP 状态的 `event: error` 文案，要求出现 "temporarily" 的 `provider ... temporarily unavailable`、`ended the response before it was complete`、`connection to the provider was reset`、`reported a failure while generating the response`（`:55`、`:139`），裸的 "provider unavailable" 多为持续性的路由或区域错误，保持不重试（commit id: 25190b）；流已建立、没有状态码可用的失败，Anthropic 的 `"type":"api_error"`（`:57`）、OpenRouter 流以 `finish_reason: "error"` 结束（`:126`）、`returned an empty response`、`stopped before completing the response`、`repeat the request later`、`admission ceiling`（commit id: a00a50）。取消（`The operation was aborted`）、其他 Anthropic 错误类型与模型拒绝保持不重试；配额与计费类模式先于可重试模式检查（`:313`，定义在 `:7`）——重复请求只会持续产生费用。重试退避里的一处泄漏也修了（commit id: 51ba3a）：`sleep`（`:213`）在信号上挂 `{once:true}` 的监听器，计时器正常结束时不会被移除，多次重试会在调用方持有的信号上留下多个闭包；现在改为命名处理函数，计时器结束时先移除再 resolve。文本匹配天然脆弱，供应商改一句措辞就失效，所以每条新模式都要带注释与 issue 号；反过来，过宽的模式会把持续性错误当成瞬时错误。
-- **模型目录是生成物**：`models.generated.ts` 由脚本从各家上游拉数据生成，人不能手改，要改就改生成脚本。目录里带价格、上下文窗口、能力标记。
-- **目录里的模型分三类**，`type` 字段决定它能用在哪种操作上：聊天模型（`type` 可省略）走流式对话；`type: "image"` 生成图片；`type: "classifier"` 是分类模型，接收结构化的 JSON 状态（可以附带图片），回答一个或多个类型化的问题，走 TypeSafe 的 System One、Cloudflare Workers AI、OpenAI Decisions 这类分类接口，不走聊天 API（`packages/ai/README.md:305`、`:893`）。图片按各家的线上形式发——TypeSafe 用带 opt-in 头的资产、Clef 用 data URL、OpenRouter 用状态里的 `image_url` 部分，由 `SystemOneCompat` 的 `imageInput` 与 `sendImageOptInHeader` 两个标志选择（`packages/ai/src/providers/compat-schema.ts:535-543`，（commit id: 7f225f））。
-- **认证解析有优先级**：显式传入的 key 最优先，其次是存储的凭证，最后才是环境变量。存储的凭证"拥有"它的厂商：刷新失败不会悄悄退回环境变量里的旧 key——凭证归属的边界到此为止，不共享。目录更新持续跟进新模型（如 GPT-6.1 Terra，（commit id: 363ad7））；models.dev 还没收录的新模型也先手工进目录（commit id: 0d1793）：Claude Fable 5.2（每百万 token 输入 $8、输出 $40，1M 上下文、128K 输出）在 `packages/ai/catalog/providers/anthropic.ts:20-35` 手写定义并注明发布日期与官方文档链接，生成脚本拉不到它；服务端安全分类器在输出前拒绝的请求，按 Fable 5.1 的先例由 Claude Opus 5 在服务端代答并按 Opus 5 计价（`:13` 的回退表）；per-message effort 与会话中系统消息规则的匹配正则一并放宽到 5.1/5.2 两代。对外部输入的防线也在加严（commit id: 89c921）：不可信 URL、终端文本与流式数据各自收紧了处理。
-- **登录不用开会话**：`pi auth login` / `pi auth logout`（commit id: 9b9cb3）从 shell 直接登录或登出 provider，与 `pi mcp login` 同一形态。默认走 provider 的浏览器方式；provider 另有方式（如设备码）时提示带 `--no-browser` 重跑；`--api-key` 改存 API key，与 `--no-browser` 互斥（`packages/coding-agent/src/cli/auth-login.ts:100-107`）。登录后拉取 provider 的模型目录；对 Radius 平台会顺手把全局 mcp.json 里的 Radius MCP 服务器指到这次登录。
-- **思考等级定了七档统一刻度**（`off` 到 `max`），`thinkingLevelMap` 负责翻译成各家的真实参数，不支持的档位标 `null`。档位能否发送由目录的 `supportsReasoningEffort` 决定（`packages/ai/src/providers/compat-schema.ts:206`）：GitHub Copilot 目录此前硬编码它的 Gemini 与 Kimi 模型一律不支持，思考档位从未发出；现改由 models.dev 提供，gemini-4-carbon（low/medium/high）与 kimi-k3（low/high/max）都能按档思考、reasoning token 也能读回（commit id: 86918f）。
-- **约束采样**（constrained sampling，让服务商在生成时就强制参数符合 schema）分两级：`strict: 'prefer'` 支持就用、不支持退回普通调用；`'require'` 不支持就报错。后者把"参数格式错误"从运行时问题变成了配置问题。strict 的拒绝也开始按会话计量（commit id: 45344b）：Anthropic 与 Bedrock 对超出 strict 工具上限的请求（观察到的限制是 20 个 strict 工具、全部 strict 工具合计 16 个可选或联合类型参数）以 400 拒绝，此前的会话每一轮都把 `strict: "prefer"` 的工具再按 strict 发一次、每轮白付一次被拒请求；现在同一 `sessionId` 被拒过一次，后续请求就把这些工具按非 strict 直接发送，直到 `cleanupSessionResources` 清理（`packages/ai/src/api/strict-tool-limits.ts:20-24` 的判定与注释、`:25` 的会话数上限 1 万、`anthropic-messages.ts:892` 流开始时先查、`:934` 被拒时记）——工具集合很少在回合间变化，再试 strict 只会重复被拒；而中途改回 strict 会改写工具定义，提示词缓存跟着作废。strict 的适用面本身也在按厂商的真实约束收紧（commit id: 406e71）：OpenAI strict 模式拒绝没有 type 的 schema 节点（如 `items: {}`、裸 `const`），带这类节点的工具按 `strict: "prefer"` 回退为非 strict、按 `require` 档就地报错，仅枚举节点保持 strict。Anthropic 侧另有一处丢失（commit id: aa47ce）：非 strict 路径重建 `input_schema` 时只保留 type、properties、required 与 $defs，根部的 `additionalProperties: false` 被丢掉——Claude 从此不知道多余参数该被拒绝；现在按原值带上（`packages/ai/src/api/anthropic-messages.ts:1918`）。strict 也不是越多越好（commit id: 2c2a77）：Mistral Large 4 带着严格 schema 的工具时，工具调用前会沉默数分钟；strict 关掉则几秒就回。Mistral 的 compat 标志因此加了 `supportsStrictMode`（默认 false），工具按非 strict 发送——与 Anthropic、Bedrock、OpenAI Responses 适配器同一形态。GitHub Copilot 两条线路随后也送 strict 工具（commit id: c815a3、e5c01ca6）：Copilot 上的 Claude 与 Responses 工具都按 strict 声明发送。
-- **工具参数到了本地先转换再校验，校验引擎是 pi-schema**：模型给出的参数常常"长得像"但类型不对——把 `"3.5"` 当数字发来、给可选属性传 `null`。pi-ai 对每个工具的 schema 只编译一次、按 schema 对象缓存，编译时打开 coercion（强制转换：先把这类值转成 schema 想要的类型，再做检查），悬空的 `$ref` 只拒绝那一处、不让整个工具失效（`packages/ai/src/utils/validation.ts:15`）。转换只拷贝有变动的路径、从不改写输入，规则按三段走：丢掉可选属性上的 `null`，再套移植自 TypeBox `Value.Convert` 的规则，最后按 `type` 做原始转换（`packages/schema/src/coerce.ts:1-3`）。`Tool.parameters` 因此接受任何 JSON Schema 对象——pi-schema 的构建器、TypeBox 写的 schema、MCP 服务器给的纯 JSON Schema 都行（`packages/ai/src/types.ts:768-771`），MCP 工具从此也享受同样的转换，此前只有 TypeBox 构建的 schema 才有。代价是 TypeBox 特有的 `Type.Refine`、Codec、注册格式与按正则匹配属性名不再作用于工具参数（`packages/coding-agent/docs/extensions.md:172` 起列了清单）。类型层另有一手：pi-schema 的 `Static` 读 TypeBox 1.x 挂在 schema 对象上的 `'~kind'`、`'~optional'` 等记号反推静态类型，全程不 import TypeBox（`packages/schema/src/typebox-static.ts:1-2`），所以内置工具继续用 TypeBox 写 schema 也拿得到参数类型（`packages/coding-agent/src/core/tools/bash.ts:5`），常见 kind 之外的 Enum、Tuple、Intersect 推成 `unknown`。
-- **请求头合并有一条固定的顺序链**：provider 认证头 → 模型元数据头 → 调用方显式头 → `transformHeaders` 回调最后说了算。客户端身份（`ClientIdentity`）是这条链最底下的默认值，上面任何一层配置的头都能覆盖它：`userAgent` 三选一——`detailed`（默认，发 `pi/<版本> (<平台>; <运行时>; <架构>)`）、`short`（只发 `pi`）、自定义字符串；`attribution`（归属，告诉厂商是哪个应用在调用）按厂商映射成各家的头——OpenRouter 收 `HTTP-Referer`、`X-OpenRouter-Title`、`X-OpenRouter-Categories`，NVIDIA NIM 收 `X-BILLING-INVOKE-ORIGIN`，OpenCode 收 `x-opencode-client`。pi-ai 自身默认不发归属头；pi-agent-core 和 durable（`HarnessOptions.identity`）默认发 pi 自己的 `PI_ATTRIBUTION`（`packages/ai/src/utils/identity.ts:24`），传 `attribution: null` 关掉；GitHub Copilot、Anthropic OAuth 这类自带固定客户端身份的厂商不受影响（`packages/ai/README.md:445-454`）。调试还有个 `onPayload` 回调，能看到发给厂商的原始载荷。
-- **测试不花真钱**：faux provider 是一个内存里的假厂商，可以编排"先思考、再调工具、再回答"的脚本化响应，整条 agent 链路的测试不碰真实 API。
-- **请求体积超限的判定不靠猜**（2026-10-20，（commit id: 73f8de））：判断"请求是否超出厂商允许的体积"，以前靠 token 数启发式，但各家实际上限不一致，估不准；现在收到 HTTP 413 一律判请求体积超限，触发上下文压缩后重试——与其猜，不如等厂商明确告知超限再处理。
+哪些失败算"值得重试"，由 `RETRYABLE_PROVIDER_ERROR_PATTERN`（`packages/ai/src/utils/retry.ts:37`）一张模式表判定，它已覆盖连接中断、网关 SSE 错误、空响应与套接字错误码这几类瞬时失败：网关用 `{"type":"error","error":{"type":"api_error","message":"Connection closed."}}` 中途断流、或错误消息只带 Node 套接字错误码（`read ECONNRESET`、`write EPIPE`、`connect ETIMEDOUT …`，ETIMEDOUT 连空格都没有）——两者此前都不匹配重试模式、回合直接报错收场，表里为此补上了 `connection.?closed`（`:76`）与裸套接字错误码分支（`:86`）（commit id: 9b88b9、4699b5b2）；Cloudflare 525 与已有的 520、524 并列（`:52`）——Cloudflare 与源站之间的 TLS 握手失败通常是源站重启造成的短暂状态（commit id: fb62c0）；网关在 SSE 里发出、没有 HTTP 状态的 `event: error` 文案，要求出现 "temporarily" 的 `provider ... temporarily unavailable`、`ended the response before it was complete`、`connection to the provider was reset`、`reported a failure while generating the response`（`:55`、`:139`），裸的 "provider unavailable" 多为持续性的路由或区域错误，保持不重试（commit id: 25190b）；流已建立、没有状态码可用的失败，Anthropic 的 `"type":"api_error"`（`:57`）、OpenRouter 流以 `finish_reason: "error"` 结束（`:126`）、`returned an empty response`、`stopped before completing the response`、`repeat the request later`、`admission ceiling`（commit id: a00a50）。取消（`The operation was aborted`）、其他 Anthropic 错误类型与模型拒绝保持不重试；配额与计费类模式先于可重试模式检查（`:313`，定义在 `:7`）——重复请求只会持续产生费用。这张表的边界是文本匹配天然脆弱：供应商改一句措辞就失效，所以每条新模式都要带注释与 issue 号；反过来，过宽的模式会把持续性错误当成瞬时错误。重试退避里的一处监听器泄漏也已修复（commit id: 51ba3a）：`sleep`（`:213`）此前在信号上注册 `{once:true}` 的监听器，计时器正常结束时不会被移除，多次重试会在调用方持有的信号上留下多个闭包；现在改为命名处理函数，计时器结束时先移除再 resolve。
 
-目录更新跟上了 GPT-6.2 的两个新模型（commit id: e56d35、cead615b）：`gpt-6.2-astra` 与 `gpt-6.2-sol` 进 OpenAI、Azure OpenAI Responses 与 OpenAI Codex 三个提供方，定价按官方（每百万 token：Astra 输入 $8、输出 $40、缓存读 $0.4、缓存写 $10；Sol 输入 $2、输出 $10、缓存读 $0.1、缓存写 $2.5；Astra 在 272k 以上有长上下文档位），工具搜索、额外工具与会话中改思考档都受支持。这一代继续拒绝 reasoning effort 的 `none` 与 `minimal`——`off` 档对它们不可用，映射表里直接置 null（`packages/ai/catalog/families/openai.ts:99` 的名单、`:109` 的映射）。
+流式读取的成本同样定成线性（commit id: da7e26）：此前的读取器把没凑齐的行或事件存进一个不断增长的字符串，每来一块就重搜整段——用 `+=` 拼出来的字符串在 V8 里一搜索就先整体拷贝，一条 16 MiB 的 SSE 数据行按 64 KiB 分块到达时要重扫约 256 次，`consumeSseStream` 阻塞事件循环 9.8 秒。现在只搜新增文本、行或事件结束时才整读一次积压串：Anthropic 的规范解析器抽成公共的 `SseDecoder`（`packages/ai/src/utils/sse.ts:14`），Anthropic、OpenAI Codex、Mistral、pi-messages 四个自带 SSE 解析的实现统一走它，各自保留中止与错误处理（`packages/ai/src/api/anthropic-messages.ts:631`、`openai-codex-responses.ts:835`）；mcp 的 `consumeSseStream` 同法改写并改用累计字节数计限，16 MiB 从 9.8 秒降到 89 毫秒；durable 与 env 的行读取器从 1.35 秒降到 72 毫秒；chord 同步、RPC JSONL、TUI 括号粘贴的结束标记（只搜新增文本加末尾 5 个字符，防标记跨块断开）、p2 终端帧同批改用同一做法。增量解析器另有一处边界（commit id: 32c7f6）：事件名的匹配不再命中更长标识符的前缀。
 
-Codex 路线的上下文窗口改用 `/backend-api/codex/models` 的实际返回值：Sol 500K、Astra 272K（`packages/ai/catalog/providers/openai-codex.ts:17-18`，注释注明这是 2026 年 11 月核对的默认值）。Codex 路线随后修掉一处缓存盲区（commit id: edfe6b）：GPT-6.2 把顶层的 `instructions` 字段排在对话之后，系统提示词几乎吃不到提示词缓存——每个新回合都让它失效；现在系统提示词作为第一条 `developer` 输入条目发送（与 Codex CLI 同一形态），不再发 `instructions` 字段（issue #12273）。
+错误响应也进 onResponse（commit id: 8a57d4）：SDK 适配器收到 4xx/5xx 时把错误抛出，但带状态的响应本身此前到不了调用方的 onResponse 回调——只剩一条 `"429 ..."` 文本；OpenAI Codex SSE、Mistral、pi-messages 与 Bedrock 本来就上报。现在每次带 HTTP 状态的失败尝试在重试判定之前上报状态与响应头（契约写在 `packages/ai/src/utils/provider-retry.ts:13`），中止与无状态的失败（连接错误）不上报，Google 的错误没有头、报空对象加状态码；重试后的成功尝试照常上报，Anthropic 线程与 strict 工具的回退会先报被拒的 400 再报 200。
 
-目录补了 qwen4-max-preview（commit id: 1e34c3），进 qwen 按量计费名单；llama.cpp 的决策分类器也能收图了（commit id: 5799e2）——图片随结构化状态一起发给本地分类模型。
+请求体积超限的判定不靠猜（2026-10-20，（commit id: 73f8de））：判断"请求是否超出厂商允许的体积"，以前靠 token 数启发式，但各家实际上限不一致，估不准；现在收到 HTTP 413 一律判请求体积超限，触发上下文压缩后重试——与其猜，不如等厂商明确告知超限再处理。
 
 长连接也有自己的一条限额（commit id: bb1a2b）：Codex 后端的 Responses WebSocket 到 60 分钟就被服务端关闭（`websocket_connection_limit_reached`）。最坏的情形是复用一条已 55 分钟的缓存连接：思考摘要流式输出几分钟、套接字悄悄过了期限，服务端发错误时 `previous_response_id` 的续接已被清掉，此前的重试分类器也不匹配这条消息——回合直接失败。现在这条错误进了共享重试分类器（`packages/ai/src/utils/retry.ts` 的 `websocket.?connection.?limit.?reached`），外层重试开全新套接字、重发完整上下文；durable 与压缩走同一分类器，同样恢复。新请求也不再无限复用缓存连接，降低撞线的概率。
 
-模型回退从此不再无声（commit id: c8c456）：恢复或分叉的会话，其模型已下架或登录失效时，`createAgentSession()` 会回退到另一个模型并生成一条说明消息——此前只有交互启动显示它：`/resume` 与 `/fork` 重算了消息但无人读、pi 换了模型不打招呼；打印、JSON 与 RPC 模式根本没有传递。现在每种模式都报告这次回退。
+### 模型目录
 
-虚拟模型（实验性）把"选哪个模型"也变成了扩展点：扩展用 `pi.registerVirtualModel()` 注册一个目录条目，它自己不连任何服务商，每个请求来时才挑一个物理模型和思考档位。"计划用强模型、实现用便宜模型""上下文变大就换大窗口"这类路由策略，由此是几十行扩展代码的事。上下文限制、压缩预留、图片尺寸都按实际路由到的物理模型计算——虚拟名字背后干活的是谁，账就算在谁头上。
+**目录是生成物**：`models.generated.ts` 由脚本从各家上游拉数据生成，人不能手改，要改就改生成脚本。目录里带价格、上下文窗口、能力标记。
 
-流式读取的代价也定成线性（commit id: da7e26）：此前的读取器把没凑齐的行或事件存进一个不断增长的字符串，每来一块就重搜整段——用 `+=` 拼出来的字符串在 V8 里一搜索就先整体拷贝，一条 16 MiB 的 SSE 数据行按 64 KiB 分块到达时要重扫约 256 次，`consumeSseStream` 阻塞事件循环 9.8 秒。现在只搜新增文本、行或事件结束时才整读一次积压串：Anthropic 的规范解析器抽成公共的 `SseDecoder`（`packages/ai/src/utils/sse.ts:14`），Anthropic、OpenAI Codex、Mistral、pi-messages 四个自带 SSE 解析的实现统一走它，各自保留中止与错误处理（`packages/ai/src/api/anthropic-messages.ts:631`、`openai-codex-responses.ts:835`）；mcp 的 `consumeSseStream` 同法改写并改用累计字节数计限，16 MiB 从 9.8 秒降到 89 毫秒；durable 与 env 的行读取器从 1.35 秒降到 72 毫秒；chord 同步、RPC JSONL、TUI 括号粘贴的结束标记（只搜新增文本加末尾 5 个字符，防标记跨块断开）、p2 终端帧同批收口。增量解析器随后补一处边界（commit id: 32c7f6）：事件名的匹配不再命中更长标识符的前缀。
+**目录里的模型分三类**，`type` 字段决定它能用在哪种操作上：聊天模型（`type` 可省略）走流式对话；`type: "image"` 生成图片；`type: "classifier"` 是分类模型，接收结构化的 JSON 状态（可以附带图片），回答一个或多个类型化的问题，走 TypeSafe 的 System One、Cloudflare Workers AI、OpenAI Decisions 这类分类接口，不走聊天 API（`packages/ai/README.md:305`、`:893`）。图片按各家的线上形式发——TypeSafe 用带 opt-in 头的资产、Clef 用 data URL、OpenRouter 用状态里的 `image_url` 部分，由 `SystemOneCompat` 的 `imageInput` 与 `sendImageOptInHeader` 两个标志选择（`packages/ai/src/providers/compat-schema.ts:535-543`，（commit id: 7f225f））。
 
-错误响应从此也进 onResponse（commit id: 8a57d4）：SDK 适配器收到 4xx/5xx 时把错误抛出，但带状态的响应本身此前到不了调用方的 onResponse 回调——只剩一条 `"429 ..."` 文本；OpenAI Codex SSE、Mistral、pi-messages 与 Bedrock 本来就上报。现在每次带 HTTP 状态的失败尝试在重试判定之前上报状态与响应头（契约写在 `packages/ai/src/utils/provider-retry.ts:13`），中止与无状态的失败（连接错误）不上报，Google 的错误没有头、报空对象加状态码；重试后的成功尝试照常上报，Anthropic 线程与 strict 工具的回退会先报被拒的 400 再报 200。
+目录的更新覆盖这些内容。GPT-6.2 的两个新模型（commit id: e56d35、cead615b）：`gpt-6.2-astra` 与 `gpt-6.2-sol` 进 OpenAI、Azure OpenAI Responses 与 OpenAI Codex 三个提供方，定价按官方（每百万 token：Astra 输入 $8、输出 $40、缓存读 $0.4、缓存写 $10；Sol 输入 $2、输出 $10、缓存读 $0.1、缓存写 $2.5；Astra 在 272k 以上有长上下文档位），工具搜索、额外工具与会话中改思考档都受支持；这一代继续拒绝 reasoning effort 的 `none` 与 `minimal`——`off` 档对它们不可用，映射表里直接置 null（`packages/ai/catalog/families/openai.ts:99` 的名单、`:109` 的映射）。models.dev 还没收录的新模型先手工进目录（commit id: 0d1793）：Claude Fable 5.2（每百万 token 输入 $8、输出 $40，1M 上下文、128K 输出）在 `packages/ai/catalog/providers/anthropic.ts:20-35` 手写定义并注明发布日期与官方文档链接，生成脚本拉不到它；服务端安全分类器在输出前拒绝的请求，按 Fable 5.1 的先例由 Claude Opus 5 在服务端代答并按 Opus 5 计价（`:13` 的回退表）；per-message effort 与会话中系统消息规则的匹配正则一并放宽到 5.1/5.2 两代。持续跟进的新模型还有 GPT-6.1 Terra（commit id: 363ad7）、进 qwen 按量计费名单的 qwen4-max-preview（commit id: 1e34c3）；llama.cpp 的决策分类器也能收图（commit id: 5799e2）——图片随结构化状态一起发给本地分类模型。
 
-模型目录与协议参数这一轮跟了五处。Anthropic 自家模型的思考关闭档不再靠手写名单（commit id: 433c1f）：`off` 是否受支持此前写在 `claude55ThinkingLevels()` 这类按提供方手维护的函数里，而 models.dev 的 Anthropic 条目早已用"没有 thinking 开关"记录了不支持——目录生成改为查 models.dev 条目（`packages/ai/catalog/families/anthropic.ts:114` 的判定：条目没有 toggle 型选项即不支持关闭），Opus 5.5、Sonnet 5.5、Fable 5.x 的 `off` 置 null，GitHub Copilot 这类从 Anthropic 条目取值的宿主一并修正；按模型默认档位的截断顺带补齐。Gemini 4 Hydrogen 与 Neon 支持 `xhigh` 思考档（commit id: 001fff）：budget 型模型没有更高的 budget 档，`xhigh` 就用 high 档的 budget（`packages/ai/src/api/google-shared.ts:113`）。GitHub Copilot 补 gpt-6-luna-decisions 决策模型并按账号过滤分类器（commit id: 90ef46）：Copilot 的 `/models` 目录把账号可用的分类器列进 `availableClassifierModelIds`（Business 席位不含 luna-decisions），凭证刷新时保存这份清单、此后只列清单内的分类器（`packages/ai/src/providers/github-copilot.ts:53`）；旧凭证没有清单，继续列全部，下次刷新收窄。OpenRouter 两笔：上游自己的结束原因 `native_finish_reason` 记进用量、失败时附在错误消息后（commit id: ddf586，`packages/ai/src/utils/openrouter-finish-reason.ts:1`）；分类器结果带上游的 responseId 与申报成本（commit id: bff71c，`packages/ai/src/api/system-one-shared.ts:232`）。
+目录与协议参数另有五处判定更新。Anthropic 自家模型的思考关闭档不再靠手写名单（commit id: 433c1f）：`off` 是否受支持此前写在 `claude55ThinkingLevels()` 这类按提供方手维护的函数里，而 models.dev 的 Anthropic 条目早已用"没有 thinking 开关"记录了不支持——目录生成改为查 models.dev 条目（`packages/ai/catalog/families/anthropic.ts:114` 的判定：条目没有 toggle 型选项即不支持关闭），Opus 5.5、Sonnet 5.5、Fable 5.x 的 `off` 置 null，GitHub Copilot 这类从 Anthropic 条目取值的宿主一并修正；按模型默认档位的截断顺带补齐。Gemini 4 Hydrogen 与 Neon 支持 `xhigh` 思考档（commit id: 001fff）：budget 型模型没有更高的 budget 档，`xhigh` 就用 high 档的 budget（`packages/ai/src/api/google-shared.ts:113`）。GitHub Copilot 补 gpt-6-luna-decisions 决策模型并按账号过滤分类器（commit id: 90ef46）：Copilot 的 `/models` 目录把账号可用的分类器列进 `availableClassifierModelIds`（Business 席位不含 luna-decisions），凭证刷新时保存这份清单、此后只列清单内的分类器（`packages/ai/src/providers/github-copilot.ts:53`）；旧凭证没有清单，继续列全部，下次刷新收窄。OpenRouter 有两条：上游自己的结束原因 `native_finish_reason` 记进用量、失败时附在错误消息后（commit id: ddf586，`packages/ai/src/utils/openrouter-finish-reason.ts:1`）；分类器结果带上游的 responseId 与申报成本（commit id: bff71c，`packages/ai/src/api/system-one-shared.ts:232`）。
+
+Codex 路线的上下文窗口改用 `/backend-api/codex/models` 的实际返回值：Sol 500K、Astra 272K（`packages/ai/catalog/providers/openai-codex.ts:17-18`，注释注明这是 2026 年 11 月核对的默认值）。Codex 路线的一处缓存盲区也已修复（commit id: edfe6b）：GPT-6.2 把顶层的 `instructions` 字段排在对话之后，系统提示词几乎吃不到提示词缓存——每个新回合都让它失效；现在系统提示词作为第一条 `developer` 输入条目发送（与 Codex CLI 同一形态），不再发 `instructions` 字段（issue #12273）。
+
+### 认证与凭据
+
+**认证解析有优先级**：显式传入的 key 最优先，其次是存储的凭证，最后才是环境变量。存储的凭证"拥有"它的厂商：刷新失败不会悄悄退回环境变量里的旧 key——凭证归属的边界到此为止，不共享。对外部输入的防线也在加严（commit id: 89c921）：不可信 URL、终端文本与流式数据各自收紧了处理。
+
+**登录不用开会话**：`pi auth login` / `pi auth logout`（commit id: 9b9cb3）从 shell 直接登录或登出 provider，与 `pi mcp login` 同一形态。默认走 provider 的浏览器方式；provider 另有方式（如设备码）时提示带 `--no-browser` 重跑；`--api-key` 改存 API key，与 `--no-browser` 互斥（`packages/coding-agent/src/cli/auth-login.ts:100-107`）。登录后拉取 provider 的模型目录；对 Radius 平台会顺手把全局 mcp.json 里的 Radius MCP 服务器指到这次登录。
+
+### 思考等级
+
+思考等级定了七档统一刻度（`off` 到 `max`），`thinkingLevelMap` 负责翻译成各家的真实参数，不支持的档位标 `null`。档位能否发送由目录的 `supportsReasoningEffort` 决定（`packages/ai/src/providers/compat-schema.ts:206`）：GitHub Copilot 目录此前硬编码它的 Gemini 与 Kimi 模型一律不支持，思考档位从未发出；现改由 models.dev 提供，gemini-4-carbon（low/medium/high）与 kimi-k3（low/high/max）都能按档思考、reasoning token 也能读回（commit id: 86918f）。
+
+### 约束采样（strict 工具）
+
+**约束采样**（constrained sampling，让服务商在生成时就强制参数符合 schema）分两级：`strict: 'prefer'` 支持就用、不支持退回普通调用；`'require'` 不支持就报错。后者把"参数格式错误"从运行时问题变成了配置问题。
+
+strict 的适用面按厂商的真实约束收紧（commit id: 406e71）：OpenAI strict 模式拒绝没有 type 的 schema 节点（如 `items: {}`、裸 `const`），带这类节点的工具按 `strict: "prefer"` 回退为非 strict、按 `require` 档就地报错，仅枚举节点保持 strict。strict 也不是越多越好（commit id: 2c2a77）：Mistral Large 4 带着严格 schema 的工具时，工具调用前会沉默数分钟；strict 关掉则几秒就回。Mistral 的 compat 标志因此加了 `supportsStrictMode`（默认 false），工具按非 strict 发送——与 Anthropic、Bedrock、OpenAI Responses 适配器同一形态。GitHub Copilot 两条线路也送 strict 工具（commit id: c815a3、e5c01ca6）：Copilot 上的 Claude 与 Responses 工具都按 strict 声明发送。
+
+strict 的拒绝按会话计量（commit id: 45344b）：Anthropic 与 Bedrock 对超出 strict 工具上限的请求（观察到的限制是 20 个 strict 工具、全部 strict 工具合计 16 个可选或联合类型参数）以 400 拒绝，此前的会话每一轮都把 `strict: "prefer"` 的工具再按 strict 发一次、每轮白付一次被拒请求；现在同一 `sessionId` 被拒过一次，后续请求就把这些工具按非 strict 直接发送，直到 `cleanupSessionResources` 清理（`packages/ai/src/api/strict-tool-limits.ts:20-24` 的判定与注释、`:25` 的会话数上限 1 万、`anthropic-messages.ts:892` 流开始时先查、`:934` 被拒时记）——工具集合很少在回合间变化，再试 strict 只会重复被拒；而中途改回 strict 会改写工具定义，提示词缓存跟着作废。Anthropic 侧另有一处丢失也已补上（commit id: aa47ce）：非 strict 路径重建 `input_schema` 时只保留 type、properties、required 与 $defs，根部的 `additionalProperties: false` 被丢掉——Claude 从此不知道多余参数该被拒绝；现在按原值带上（`packages/ai/src/api/anthropic-messages.ts:1918`）。
+
+### 工具参数的转换与校验
+
+**工具参数到了本地先转换再校验，校验引擎是 pi-schema**：模型给出的参数常常"长得像"但类型不对——把 `"3.5"` 当数字发来、给可选属性传 `null`。pi-ai 对每个工具的 schema 只编译一次、按 schema 对象缓存，编译时打开 coercion（强制转换：先把这类值转成 schema 想要的类型，再做检查），悬空的 `$ref` 只拒绝那一处、不让整个工具失效（`packages/ai/src/utils/validation.ts:15`）。转换只拷贝有变动的路径、从不改写输入，规则按三段走：丢掉可选属性上的 `null`，再套移植自 TypeBox `Value.Convert` 的规则，最后按 `type` 做原始转换（`packages/schema/src/coerce.ts:1-3`）。`Tool.parameters` 因此接受任何 JSON Schema 对象——pi-schema 的构建器、TypeBox 写的 schema、MCP 服务器给的纯 JSON Schema 都行（`packages/ai/src/types.ts:768-771`），MCP 工具从此也享受同样的转换，此前只有 TypeBox 构建的 schema 才有。代价是 TypeBox 特有的 `Type.Refine`、Codec、注册格式与按正则匹配属性名不再作用于工具参数（`packages/coding-agent/docs/extensions.md:172` 起列了清单）。类型层另有一手：pi-schema 的 `Static` 读 TypeBox 1.x 附在 schema 对象上的 `'~kind'`、`'~optional'` 等记号反推静态类型，全程不 import TypeBox（`packages/schema/src/typebox-static.ts:1-2`），所以内置工具继续用 TypeBox 写 schema 也拿得到参数类型（`packages/coding-agent/src/core/tools/bash.ts:5`），常见 kind 之外的 Enum、Tuple、Intersect 推成 `unknown`。
+
+### 请求头与客户端身份
+
+**请求头合并有一条固定的顺序链**：provider 认证头 → 模型元数据头 → 调用方显式头 → `transformHeaders` 回调最后说了算。客户端身份（`ClientIdentity`）是这条链最底下的默认值，上面任何一层配置的头都能覆盖它：`userAgent` 三选一——`detailed`（默认，发 `pi/<版本> (<平台>; <运行时>; <架构>)`）、`short`（只发 `pi`）、自定义字符串；`attribution`（归属，告诉厂商是哪个应用在调用）按厂商映射成各家的头——OpenRouter 收 `HTTP-Referer`、`X-OpenRouter-Title`、`X-OpenRouter-Categories`，NVIDIA NIM 收 `X-BILLING-INVOKE-ORIGIN`，OpenCode 收 `x-opencode-client`。pi-ai 自身默认不发归属头；pi-agent-core 和 durable（`HarnessOptions.identity`）默认发 pi 自己的 `PI_ATTRIBUTION`（`packages/ai/src/utils/identity.ts:24`），传 `attribution: null` 关掉；GitHub Copilot、Anthropic OAuth 这类自带固定客户端身份的厂商不受影响（`packages/ai/README.md:445-454`）。调试还有个 `onPayload` 回调，能看到发给厂商的原始载荷。
+
+### 回退、虚拟模型与测试
+
+模型回退不再无声（commit id: c8c456）：恢复或分叉的会话，其模型已下架或登录失效时，`createAgentSession()` 会回退到另一个模型并生成一条说明消息——此前只有交互启动显示它：`/resume` 与 `/fork` 重算了消息但无人读、pi 换了模型不打招呼；打印、JSON 与 RPC 模式根本没有传递。现在每种模式都报告这次回退。
+
+虚拟模型（实验性）把"选哪个模型"也变成了扩展点：扩展用 `pi.registerVirtualModel()` 注册一个目录条目，它自己不连任何服务商，每个请求来时才挑一个物理模型和思考档位。"计划用强模型、实现用便宜模型""上下文变大就换大窗口"这类路由策略，由此是几十行扩展代码的事。上下文限制、压缩预留、图片尺寸都按实际路由到的物理模型计算——虚拟名字背后实际执行的是谁，账就算在谁头上。
+
+测试不花真钱：faux provider 是一个内存里的假厂商，可以编排"先思考、再调工具、再回答"的脚本化响应，整条 agent 链路的测试不碰真实 API。
 
 ## 上下文管理
+
+模型的上下文窗口有限，长会话却要一直继续——这一章讲 pi 怎么解决这个矛盾。手段有三层：装不下时压缩（保留摘要、丢弃细节）；每轮请求怎么构造（系统提示词与消息注入）；以及怎么让请求前缀保持稳定，好让厂商的提示词缓存持续命中。
 
 ### 压缩
 
@@ -124,7 +177,7 @@ flowchart TD
 
 手动 `/compact` 可以附一句自定义指令指定摘要侧重点；拆分回合时给前半段单独生成的前缀摘要也用同一句指令（`packages/coding-agent/src/core/compaction/compaction.ts:1078-1080`）。自动模式默认开，两种触发——上下文溢出时（恢复并重试）和接近上限时（提前压缩）。溢出恢复有一条配对规则：失败的那条助手消息和回答它工具调用的工具结果要一起从模型上下文里省略。为什么必须成对？厂商要求对话里的工具调用和工具结果一一对应，只省略助手消息、留下没有配对的工具结果，厂商会拒绝之后的每一个请求（`packages/coding-agent/src/core/agent-session.ts:1239-1272`）。配对关系在投影出的上下文里查找，当前运行和恢复后的会话走同一段逻辑。省略本身不是删除，而是追加一条"上下文编辑"条目（`appendContextEdit(entryId, null)`），历史仍然完整。
 
-运行时层（durable）多了两条触发路径——手动、后台、阻塞、溢出四条；多个压缩请求并发时用 stale 规则裁决，过期的摘要请求直接作废；`beforeCompact` 钩子让扩展在压缩前介入；阻塞压缩失败判运行失败，不悄悄吞掉。压缩配置可以按模型覆盖（`compaction.modelOverrides`）——大上下文模型和小模型各用各的阈值与范围；还能按会话给（commit id: 922c3f）：`configure({ compaction })` 把设置存进 pi.agent，字段按层解析——会话的模型覆盖、harness 的模型覆盖、会话自身字段、harness 全局策略，模型级压过通用级、会话压过 harness（`packages/durable/src/harness/compaction.ts:269-288`）。一个例外值得注意：会话自己的 `enabled: false` 也压过 harness 的模型覆盖——关压缩不依赖模型。
+运行时层（durable）的触发路径是四条——手动、后台、阻塞、溢出；多个压缩请求并发时用 stale 规则裁决，过期的摘要请求直接作废；`beforeCompact` 钩子让扩展在压缩前介入；阻塞压缩失败判运行失败，不悄悄吞掉。压缩配置可以按模型覆盖（`compaction.modelOverrides`）——大上下文模型和小模型各用各的阈值与范围；还能按会话给（commit id: 922c3f）：`configure({ compaction })` 把设置存进 pi.agent，字段按层解析——会话的模型覆盖、harness 的模型覆盖、会话自身字段、harness 全局策略，模型级压过通用级、会话压过 harness（`packages/durable/src/harness/compaction.ts:269-288`）。一个例外值得注意：会话自己的 `enabled: false` 也压过 harness 的模型覆盖——关压缩不依赖模型。
 
 压缩有一条明确的立场：**摘要有损，历史无损**。摘要是可以丢弃的加速结构，完整历史永远在会话文件里，随时回看；切分支时被放弃的路径生成 `branch_summary` 条目留档。2026-10-18 起，压缩期间的等待本身也是持久过程——generation 重试轮询与压缩重试都走持久睡眠（见"持久化与恢复"），进程死了醒来接着等。
 
@@ -145,29 +198,33 @@ flowchart LR
 
 配套一条权威性规则：发给模型的请求上下文，以会话状态的投影（projection，从会话事件推导出的当前状态视图）为唯一来源。请求内容可能来自对话历史、系统提示词、工具结果、中途插话，各处自己拼就会出现"各说各话"，pi 让它只有一个出处。同时上下文编辑只允许追加——不能改写或删除已经发出去的内容，保证"发给模型的东西"和"会话记录"永远对得上。
 
-投影之后组装成各厂商的消息序列，这一步也有问题记录：会话中途的 system 更新，注入位置原本定在"下一条 assistant 消息转换成内容块"的检查之前——那条消息转换不出任何块时（空文本，或另一个模型的纯推理回复），更新被挤到 user 消息前面，角色交替被破坏，Anthropic 直接以 400 拒绝请求。修复是让 system 更新越过被丢弃的 assistant 消息再落位（commit id: 3bc6ee）。
+投影之后组装成各厂商的消息序列，system 更新的注入位置有一条规则：会话中途的 system 更新要越过转换不出任何内容块的 assistant 消息再落位。若不越过——那条消息转换不出任何块时（空文本，或另一个模型的纯推理回复）——更新被挤到 user 消息前面，角色交替被破坏，Anthropic 直接以 400 拒绝请求（commit id: 3bc6ee）。
 
-往消息流里插东西有三条路：应用自定义的消息类型经 `convertToLlm` 转换边界决定进不进模型上下文；扩展注入的消息以 `custom_message` 条目进上下文（扩展私有状态用 `custom` 条目，不进）；用户在 agent 干活时插话分两条队列——steering 消息当前工具批次执行完毕就注入（拍肩膀改方向），follow-up 消息等全部干完才注入（"干完这单再说"的排队需求）。文件层面，AGENTS.md 从全局、父目录、当前目录逐级拼接，系统提示词可以用 `.pi/SYSTEM.md` 整体替换、`APPEND_SYSTEM.md` 追加。
+往消息流里插东西有三条路：应用自定义的消息类型经 `convertToLlm` 转换边界决定进不进模型上下文；扩展注入的消息以 `custom_message` 条目进上下文（扩展私有状态用 `custom` 条目，不进）；用户在 agent 处理任务时插话分两条队列——steering 消息当前工具批次执行完毕就注入（拍肩膀改方向），follow-up 消息等全部处理完才注入（排队需求）。文件层面，AGENTS.md 从全局、父目录、当前目录逐级拼接，系统提示词可以用 `.pi/SYSTEM.md` 整体替换、`APPEND_SYSTEM.md` 追加。
 
 ### 缓存利用
 
-提示词缓存（prompt cache）是厂商按请求前缀复用计算结果来降价提速的机制：两次请求的开头部分一模一样，第二次就不用重新计算这部分，又快又便宜。反过来，只要请求开头有一处不同（哪怕一个字段顺序），缓存就作废，这部分要重新计算、按正常价格计费。pi 的处理原则：**凡是会破坏请求前缀稳定性的因素，都固定下来**，落在五个动作上：
+提示词缓存（prompt cache）是厂商按请求前缀复用计算结果来降价提速的机制：两次请求的开头部分一模一样，第二次就不用重新计算这部分，又快又便宜。反过来，只要请求开头有一处不同（哪怕一个字段顺序），缓存就作废，这部分要重新计算、按正常价格计费。pi 的处理原则：**凡是会破坏请求前缀稳定性的因素，都固定下来**，落在五个动作上。
 
-- 会话 ID 保持稳定，支持的厂商可以做缓存亲和（同一会话的路由到同一缓存），token 花费显著下降；`Usage` 把 cacheRead/cacheWrite 分开统计，页脚常驻显示缓存命中率。
-- 会话中途的工具变更按厂商能力走三条路，目标都是顶层工具清单不动（`packages/ai/README.md`、`packages/ai/src/utils/transcript.ts`）。Anthropic 走 inline tools beta：新增工具按值定义在 `tool_addition` 块里，删除是 `tool_removal` 引用，顶层清单只放初始工具加一个固定的延迟占位。OpenAI Responses 上支持 `additional_tools` 的模型（像 Codex 那样）把每个工具都声明在 `additional_tools` 条目里：初始工具放在输入开头的一条里，之后的新增和重定义挂在各自的消息上，没有顶层工具清单；后面的条目可以替换前面条目里的同名定义，但不能替换顶层工具、也不能删工具——于是删除以一段文字公告，之后的更新重述哪些工具仍不可用，调用已删工具在执行时失败（commit id: caa696）。只支持 tool search 的 Responses 模型和支持中途加工具的 Kimi 模型，把新工具锚定在它们出现的那条消息上；一次删除或重声明把到那一刻的工具状态上移进顶层清单一次，后续加载仍锚定在原处，而不是第一次删除之后每次加载都重发当前清单。其余模型一律在顶层发当前清单。这是 codex `incremental_tools` 的客户端镜像：服务端把工具定义放进历史、只发增量，客户端就得知道怎么把增删表达成不打碎前缀的形式。
-- Codex 路线上调整思考等级也保留前缀缓存（PR 10930、（commit id: fcc337））：思考等级变化此前改请求里的 `reasoning.effort`，请求前缀随之作废；现在在支持 `supportsMidConvoEffort` 的模型上，把等级作为 `configuration_update` 输入项嵌进对话，请求里的 `effort` 固定为 `medium`（`packages/ai/src/api/openai-codex-responses.ts:65`、`:548`、`:635`），每条历史助手消息记录自己的 `providerThinkingLevel`，转换时在该消息前插入对应等级（`packages/ai/src/api/openai-responses-shared.ts:262`）；关闭思考发送 `effort: "none"`，切到关闭也保留缓存。这个输入项的位置（工具结果之后）来自实测而非文档，`openai-responses-shared.ts:137` 的注释记录了验证过程；代价是模型若忽略这些输入项，实际等级与用户设定不符。
-- Anthropic 的 message threads beta（服务端替你存着对话、请求只发增量）在会话 ID 已设置且缓存开启时启用：pi 仍构建完整请求、与上一次比对，只有更早部分没变才只发新增部分（`packages/ai/src/api/anthropic-messages.ts:896`，beta 标记 `:1403`）；默认只对 api.anthropic.com 的 anthropic 提供方开启——会把未知字段丢掉的网关弄丢对话，`compat.supportsMessageThreads` 可覆盖；服务端拒绝续传时换一个新线程重发全量，其他错误对整个会话关掉 threads；`StreamOptions.disableContinuation` 显式关闭，缓存 warmer 就用它（commit id: a758f3）。
-- 会话树本身缓存友好：按 `id/parentId` 从当前叶子到根重放，同一路径的请求前缀天然一致。
-- 自家内存也做缓存：durable 的 `runtime.context()` 把每个会话最近读取的范围和派生视图驻留内存，后续读取只扫描新提交的条目，不为每次模型请求重读整份转录；闲会话按 `contextRetentionMs`（默认十分钟）释放。
-- 缓存冷却之前主动保活（commit id: c9552c）：coding-agent 的 cache warmer（后台重放小请求，防止服务端前缀缓存过冷却）的数字与判定下沉成 pi-ai 的公共模块 `packages/ai/src/cache-warming.ts`——刷新时机取 TTL 的 90% 再留 10 秒余量、TTL 按 `cacheRetention` 档位查模型的 `promptCache` 表、预期节省按"续用概率 × 未命中成本 − 保活成本"算、达到 $0.05 才值得预热（`evaluateCacheWarming`，`packages/ai/src/cache-warming.ts:83-107`），保活请求固定 maxTokens 1 且不做重试；coding-agent 只剩调度，行为逐行等价。随后 warmer 成了默认行为（commit id: 7bcc15）：coding-agent 的 `cacheWarming` 默认值从 `streaming` 改为 `idle`（`packages/coding-agent/src/core/settings-defaults.ts:61`），空闲期间保活最长 30 分钟；保活请求仍然只在预期划算时才发出。
+**会话 ID 保持稳定**，支持的厂商可以做缓存亲和（同一会话的路由到同一缓存），token 花费显著下降；`Usage` 把 cacheRead/cacheWrite 分开统计，页脚常驻显示缓存命中率。
+
+**会话中途的工具变更按厂商能力走三条路**，目标都是顶层工具清单不动（`packages/ai/README.md`、`packages/ai/src/utils/transcript.ts`）。Anthropic 走 inline tools beta：新增工具按值定义在 `tool_addition` 块里，删除是 `tool_removal` 引用，顶层清单只放初始工具加一个固定的延迟占位。OpenAI Responses 上支持 `additional_tools` 的模型（像 Codex 那样）把每个工具都声明在 `additional_tools` 条目里：初始工具放在输入开头的一条里，之后的新增和重定义挂在各自的消息上，没有顶层工具清单；后面的条目可以替换前面条目里的同名定义，但不能替换顶层工具、也不能删工具——于是删除以一段文字公告，之后的更新重述哪些工具仍不可用，调用已删工具在执行时失败（commit id: caa696）。只支持 tool search 的 Responses 模型和支持中途加工具的 Kimi 模型，把新工具锚定在它们出现的那条消息上；一次删除或重声明把到那一刻的工具状态上移进顶层清单一次，后续加载仍锚定在原处，而不是第一次删除之后每次加载都重发当前清单。其余模型一律在顶层发当前清单。这是 codex `incremental_tools` 的客户端镜像：服务端把工具定义放进历史、只发增量，客户端就得知道怎么把增删表达成不打碎前缀的形式。
+
+**Codex 路线上调整思考等级也保留前缀缓存**（PR 10930、（commit id: fcc337））：思考等级变化此前改请求里的 `reasoning.effort`，请求前缀随之作废；现在在支持 `supportsMidConvoEffort` 的模型上，把等级作为 `configuration_update` 输入项嵌进对话，请求里的 `effort` 固定为 `medium`（`packages/ai/src/api/openai-codex-responses.ts:65`、`:548`、`:635`），每条历史助手消息记录自己的 `providerThinkingLevel`，转换时在该消息前插入对应等级（`packages/ai/src/api/openai-responses-shared.ts:262`）；关闭思考发送 `effort: "none"`，切到关闭也保留缓存。这个输入项的位置（工具结果之后）来自实测而非文档，`openai-responses-shared.ts:137` 的注释记录了验证过程；代价是模型若忽略这些输入项，实际等级与用户设定不符。
+
+**Anthropic 的 message threads beta**（服务端替你存着对话、请求只发增量）在会话 ID 已设置且缓存开启时启用：pi 仍构建完整请求、与上一次比对，只有更早部分没变才只发新增部分（`packages/ai/src/api/anthropic-messages.ts:896`，beta 标记 `:1403`）；默认只对 api.anthropic.com 的 anthropic 提供方开启——会把未知字段丢掉的网关弄丢对话，`compat.supportsMessageThreads` 可覆盖；服务端拒绝续传时换一个新线程重发全量，其他错误对整个会话关掉 threads；`StreamOptions.disableContinuation` 显式关闭，缓存 warmer 就用它（commit id: a758f3）。
+
+**会话树本身缓存友好**：按 `id/parentId` 从当前叶子到根重放，同一路径的请求前缀天然一致。**自家内存也做缓存**：durable 的 `runtime.context()` 把每个会话最近读取的范围和派生视图驻留内存，后续读取只扫描新提交的条目，不为每次模型请求重读整份转录；闲会话按 `contextRetentionMs`（默认十分钟）释放。
+
+**缓存冷却之前主动保活**，且已是默认行为（commit id: c9552c、7bcc15）：coding-agent 的 cache warmer（后台重放小请求，防止服务端前缀缓存过冷却）的数字与判定在 pi-ai 的公共模块 `packages/ai/src/cache-warming.ts`——刷新时机取 TTL 的 90% 再留 10 秒余量、TTL 按 `cacheRetention` 档位查模型的 `promptCache` 表、预期节省按"续用概率 × 未命中成本 − 保活成本"算、达到 $0.05 才值得预热（`evaluateCacheWarming`，`packages/ai/src/cache-warming.ts:83-107`），保活请求固定 maxTokens 1 且不做重试；coding-agent 只剩调度，行为逐行等价。`cacheWarming` 的默认值是 `idle`（由 `streaming` 改来，`packages/coding-agent/src/core/settings-defaults.ts:61`），空闲期间保活最长 30 分钟；保活请求仍然只在预期划算时才发出。
 
 **回放的工具调用要带上服务商自己写的 `status`。** OpenAI 返回的 function 与 custom tool call 都带 `status: "completed"`，pi 回放时不带；走 Codex WebSocket 时 OpenAI 从自己存的那份响应继续生成，后续推理是在带状态的调用之后产生的。连接一过期（空闲五分钟或重启）pi 就整份重发历史，调用对不上，GPT-6.2 会把其后紧跟的推理当作 `prefix_mismatch` 丢掉（commit id: 69a699）。现在回放的 `function_call` 与 `custom_tool_call` 条目都带 `status`（`packages/ai/src/api/openai-responses-shared.ts`）；实测 Codex 不再丢推理，OpenAI、Azure 与 GitHub Copilot 接受该字段、提示词缓存命中也没有损失。这条修复说明一件事：缓存前缀的逐字节一致不只取决于自己写的字段，服务商回写进历史的字段也属于前缀的一部分。
 
 ## 持久化与恢复
 
-现在展开主轴。pi 的 durable 里，会话（conversation）是可以 fork 的对话范围；条目（entry）是不可变的记录；任务（task）是挂在会话上的持久状态机，比如"这个子任务跑到哪一步了"；文档（document）是可变的 JSON 状态。
+现在展开主轴。pi 的 durable 里，会话（conversation）是可以 fork 的对话范围；条目（entry）是不可变的记录；任务（task）是附着在会话上的持久状态机，比如"这个子任务进行到哪一步了"；文档（document）是可变的 JSON 状态。
 
-系统的第一规则：**Session 的每次提交，原子地写入不可变的条目、完整的任务记录和被跟踪的文档；只有已提交的状态对外可见**。规范性设计文档在 `docs/pico-v5.md`。这句话展开是一组硬性约束：提交要么全可见要么全不可见；外部副作用（发请求、跑命令）不放进提交事务；条目和 ID 一旦提交就不可变、不复用；共享的可变状态更新必须包在事务回调里（`view.change(ctx, (draft) => {...})`），多进程多视图之间不会看到"改了一半"的中间状态。
+系统的第一规则：**Session 的每次提交，原子地写入不可变的条目、完整的任务记录和被跟踪的文档；只有已提交的状态对外可见**。规范性设计文档在 `docs/pico-v5.md`。这句话展开是一组硬性约束：提交要么全可见要么全不可见；外部副作用（发请求、执行命令）不放进提交事务；条目和 ID 一旦提交就不可变、不复用；共享的可变状态更新必须包在事务回调里（`view.change(ctx, (draft) => {...})`），多进程多视图之间不会看到"改了一半"的中间状态。
 
 一次提交从发生到被各方看见，走的是同一条固定路径：
 
@@ -205,22 +262,22 @@ durable 的后端有一排，都实现同一个 `Storage` 接口（`packages/dur
 |---|---|
 | 内存 | 什么都不持久化，测试用 |
 | SQLite | 默认的长期运行的选择：版本化迁移、基准测试，表可加前缀做命名空间化让多实例共用一个文件；WAL 模式（一种让读写并发更好的 SQLite 配置）配 `synchronous = NORMAL`，提交能承受进程崩溃，但断电或宿主机故障可能丢最新一处 |
-| JSONL | 按行追加，适合小规模、可整目录拷贝的部署；整份历史同时留在内存里，长跑 agent 该用 SQLite |
+| JSONL | 按行追加，适合小规模、可整目录拷贝的部署；整份历史同时留在内存里，长时间运行的 agent 该用 SQLite |
 | IndexedDB | 浏览器专用，`IndexedDbStorage.open(name)` 把全部数据放进一个 IndexedDB 数据库，同一时刻只能有一个持有者，README 要求在它的整个生命周期内持有一把 Web Lock，而不是在多个标签页或 worker 里竞争打开，需要长期保留时调 `navigator.storage.persist()` |
 | Cloudflare Durable Object | 提交就是它的存储事务，支持边缘部署 |
-| StoreStorage（实验） | 跑在下一代 Chord（v2）store 之上（导出名 `@earendil-works/pi-durable/storage/store`，源码在 `packages/durable/src/storage/store/`，导出声明见 `packages/durable/package.json:87-89`），过的是同一套一致性测试套件（`npm run test:store`），是 Chord v2 与 durable 一致的产物，见"特色模块"的 chord 一节 |
+| StoreStorage（实验） | 构建在下一代 Chord（v2）store 之上（导出名 `@earendil-works/pi-durable/storage/store`，源码在 `packages/durable/src/storage/store/`，导出声明见 `packages/durable/package.json:87-89`），过的是同一套一致性测试套件（`npm run test:store`），是 Chord v2 与 durable 一致的产物，见"特色模块"的 chord 一节 |
 
-JSONL 的回收机制有个关键设计：清理不再需要的任务文档、只留当前版本 base 时，不是想删就删，而是以**已提交的标记**授权——只有提交确认过的记录才能清理，清理前先刷主文件保证标记不丢；刷写失败就跳过回收，但绝不让已发布的提交失败。破坏性操作的授权始终挂在事务边界上。回收的前提是"只有一个写者"，JSONL 也因此给了只读的打开方式（commit id: f5f4a7）：`JsonlStorage.open()` 与 `openNodeJsonlStorage()` 接受 `{ readOnly: true }`，给"另一个进程正在写、这边只想看"的观察者用。可写打开的恢复会截掉撕裂的行与未确认的 sidecar 尾巴、回收 sidecar——对一个正在追加的写者来说，这会把刚写进去的数据切掉；只读打开什么都不写、不建目录，这些记录只在内存里跳过，`commit()` 以 `JsonlStorageReadOnlyError` 拒绝（`packages/durable/src/storage/jsonl/storage.ts:91` 的选项、`:102` 的错误类型、`:334` 的拒绝点）。恢复中判为损坏、而 `main.jsonl` 尺寸又变了的情况改判为与写者竞争，重试几次；尺寸没变才是真损坏。
+JSONL 的回收机制有个关键设计：清理不再需要的任务文档、只留当前版本 base 时，不是想删就删，而是以**已提交的标记**授权——只有提交确认过的记录才能清理，清理前先刷主文件保证标记不丢；刷写失败就跳过回收，但绝不让已发布的提交失败。破坏性操作的授权始终落在事务边界上。回收的前提是"只有一个写者"，JSONL 也因此给了只读的打开方式（commit id: f5f4a7）：`JsonlStorage.open()` 与 `openNodeJsonlStorage()` 接受 `{ readOnly: true }`，给"另一个进程正在写、这边只想看"的观察者用。可写打开的恢复会截掉撕裂的行与未确认的 sidecar 尾巴、回收 sidecar——对一个正在追加的写者来说，这会把刚写进去的数据切掉；只读打开什么都不写、不建目录，这些记录只在内存里跳过，`commit()` 以 `JsonlStorageReadOnlyError` 拒绝（`packages/durable/src/storage/jsonl/storage.ts:91` 的选项、`:102` 的错误类型、`:334` 的拒绝点）。恢复中判为损坏、而 `main.jsonl` 尺寸又变了的情况改判为与写者竞争，重试几次；尺寸没变才是真损坏。
 
-SQLite 驱动住在 chord 里（`@earendil-works/chord/sqlite`），目前只有驱动，没有复制（把一份数据库的变更连续送到另一处副本）。复制试过两条路，HEAD 都不含。一条是按 SQLite 页复制：独占操作 `NodeSqliteDatabase.exclusive()`、复制连接包装器、WAL 读取器、页校验和、段容器（commit id: 48c8f3、4759f09），（commit id: 89e309） 整体移除，说明里给的理由是会话同步要复制的是 pi-durable 的提交而不是 SQLite 页，这些部件没有使用者。另一条就是按提交日志复制存储（4c25119，给各后端加导出接口、`sync/` 下放日志与复制存储），同日回退（cae9fd2）。主轴说进程随时会死，存储在别处有副本是顺着这条路往下走的方向；按 89e3095 的说明，方向已从页级改成提交级，但 HEAD 里还没有可用的实现。
+SQLite 驱动住在 chord 里（`@earendil-works/chord/sqlite`），目前只有驱动，没有复制（把一份数据库的变更连续送到另一处副本）。复制试过两条路，HEAD 都不含。一条是按 SQLite 页复制：独占操作 `NodeSqliteDatabase.exclusive()`、复制连接包装器、WAL 读取器、页校验和、段容器（commit id: 48c8f3、4759f09），（commit id: 89e309） 整体移除，说明里给的理由是会话同步要复制的是 pi-durable 的提交而不是 SQLite 页，这些部件没有使用者。另一条是按提交日志复制存储（4c25119，给各后端加导出接口、`sync/` 下放日志与复制存储），同日回退（cae9fd2）。主轴说进程随时会死，存储在别处有副本是顺着这条路往下走的方向；按 89e3095 的说明，方向已从页级改成提交级，但 HEAD 里还没有可用的实现。
 
 所有后端必须过同一套**一致性测试套件**（随 `/testing` 导出）：外部实现执行一遍就知道行为对不对，不用自己重新发明检查清单，也不用逐条读文档猜语义。文档存储是版本化的——原子基础版本（base）加 delta 增量，可历史读取、可回收、可索引查询。`checkpointWhen` 谓词是文档定义的必填项（2026-10-19 起，（commit id: 5c1736））：每个文档必须显式声明"什么时候可以打快照"，没有隐式默认——压实策略错了的代价是性能或正确性，这种决策不该由默认值替作者做主。
 
-接口契约本身也在收紧（commit id: 92ab53），并在 10 月末换了一次形状（commit id: e5c618）：`Storage.commit` 的签名现在是 `commit(batches, receive, context)`（`packages/durable/src/types.ts:1341-1347`）——一次调用可以带多个批次；在全部批次都持久之后、下一次提交开始之前，存储对每个持久了的批次按序同步调用一次 `receive(index, seq)` 作为持久化回执，类型注释写明"回执不是发布，Session 之后再发布"。调用成功时返回持久批次数与拒绝原因（如有）；连接丢失这类"结果未知"的情况以拒绝收尾，此前已发出的 `receive` 调用仍然算数（IndexedDB 实现在 `storage/indexeddb.ts:420`、`:441`）。内存视图的采用由存储落定精确驱动：内存里看得见的状态，一定是存储已经承认的状态。
+接口契约本身也在收紧（commit id: 92ab53），形状已换成多批版本（commit id: e5c618）：`Storage.commit` 的签名是 `commit(batches, receive, context)`（`packages/durable/src/types.ts:1341-1347`）——一次调用可以带多个批次；在全部批次都持久之后、下一次提交开始之前，存储对每个持久了的批次按序同步调用一次 `receive(index, seq)` 作为持久化回执，类型注释写明"回执不是发布，Session 之后再发布"。调用成功时返回持久批次数与拒绝原因（如有）；连接丢失这类"结果未知"的情况以拒绝收尾，此前已发出的 `receive` 调用仍然算数（IndexedDB 实现在 `storage/indexeddb.ts:420`、`:441`）。内存视图的采用由存储落定精确驱动：内存里看得见的状态，一定是存储已经承认的状态。
 
-这次换签名是为了 group commit（成组提交）：此前每个提交的回调、结算、存储往返都串行持在变更锁上，一次工具调用要做 12 次存储往返时，吞吐被往返延迟固定（4 毫秒往返约 27 runs/s）。现在一个存储调用还没返回时，新到的提交攒成一批一起发出，每个提交仍有独立的序号、按到达行序发布；发布严格按行序走，任务跑到碰到"还有未发布写者"的键才让出（`packages/durable/src/session/writer.ts:97-120`、`:71-81`）。调度器的决策区跟着改了规矩：读到未发布写者的键，就等发布完重跑；只有"干净读"（没碰任何未发布键）的决策才落库生效（`packages/durable/src/harness/scheduler.ts:280-282`）——决策不能建立在别的进程还没看见的状态上。
+多批签名是为了 group commit（成组提交）：此前每个提交的回调、结算、存储往返都串行持在变更锁上，一次工具调用要做 12 次存储往返时，吞吐被往返延迟固定（4 毫秒往返约 27 runs/s）。现在一个存储调用还没返回时，新到的提交攒成一批一起发出，每个提交仍有独立的序号、按到达行序发布；发布严格按行序走，任务运行到碰到"还有未发布写者"的键才让出（`packages/durable/src/session/writer.ts:97-120`、`:71-81`）。调度器的决策区跟着改了规矩：读到未发布写者的键，就等发布完重跑；只有"干净读"（没碰任何未发布键）的决策才落库生效（`packages/durable/src/harness/scheduler.ts:280-282`）——决策不能建立在别的进程还没看见的状态上。
 
-作者报告在 128 会话、4 毫秒往返的压测里吞吐从约 5 升到约 440 runs/s（`packages/durable/docs/group-commit.md`，数字未独立复测）。成组提交随后向下长进两层。chord store 的事务层把排在运行中提交步骤后面的提交并进下一步的后端事务：各提交保留自己的 step、序号、outbox 写入与收养，按队列顺序执行，元数据只写一次；组里有一个被拒绝就整组回滚、已准入的提交单独重跑（commit id: 8889e6，决定记录 S18）。SQLite 后端给了对应实现：一次成组提交先预读全部批次的检查状态，在内存里逐个对照前一批留下的状态（同样的前缀停止拒绝，不再用 savepoint），按表写出接受的批次——小行拼成一个 JSON 数组参数交给 `json_each` 展开、大文本行逐列绑定在 100 个参数以内；远程 SQLite 的一组提交从每批约八次往返降到几次，本地组也更快（commit id: fabf91，与 MemoryStorage 做随机差分测试佐证等价）。
+作者报告在 128 会话、4 毫秒往返的压测里吞吐从约 5 升到约 440 runs/s（`packages/durable/docs/group-commit.md`，数字未独立复测）。成组提交在另外两层也有对应实现。chord store 的事务层把排在运行中提交步骤后面的提交并进下一步的后端事务：各提交保留自己的 step、序号、outbox 写入与收养，按队列顺序执行，元数据只写一次；组里有一个被拒绝就整组回滚、已准入的提交单独重跑（commit id: 8889e6，决定记录 S18）。SQLite 后端给了对应实现：一次成组提交先预读全部批次的检查状态，在内存里逐个对照前一批留下的状态（同样的前缀停止拒绝，不再用 savepoint），按表写出接受的批次——小行拼成一个 JSON 数组参数交给 `json_each` 展开、大文本行逐列绑定在 100 个参数以内；远程 SQLite 的一组提交从每批约八次往返降到几次，本地组也更快（commit id: fabf91，与 MemoryStorage 做随机差分测试佐证等价）。
 
 ### 崩溃后怎么恢复
 
@@ -243,13 +300,13 @@ stateDiagram-v2
 
 第一，任务状态机是显式的，六态：pending / running / waiting / sleeping / completing / terminal（packages/durable/src/types.ts:599-659）。进程崩溃时正在运行的任务，`Harness.open` 时翻回 pending 重跑。但这里有个陷阱：任务代码本身有 bug 时，会"重启→重跑→再崩"无限循环，而每次重跑都可能产生新的副作用。pi 的解法是崩溃循环有硬性上限（commit id: a30c2a）：给上次崩溃时正在运行的任务记 `restarts` 计数，达到 `settings.restartLimit`（默认 5，harness/agent.ts:57-61）就不再重跑。
 
-触顶后的处置后来换过一种形态：最初是"停车"——任务停驻为 blocked，等人显式调用 retryTask() 才恢复；现在改为**可见地结束**（commit id: b3a29f）——任务以明确的失败结果收场（工具调用返回错误结果、压缩报 compactionFailure、运行以 `runFailure` 的 `restart_limit` 结束、扩展类型的任务记为 faulted），并上报 `task_interrupted`（`types.ts:157-183`）；要再跑就重新提交，而不是从一个需要人记得的停驻态里捞回来。宿主死亡时进行中的请求与轮询也计入同一套重试策略：进行中的那次算一次失败尝试，走同样的退避、保留已完成的部分，醒来后继续轮询同一个延迟句柄；重试用尽，运行以 `runFailure` 的 `interrupted` 收场——"进程死过"在任务记录里留下的是次数与原因，而不是一个查无对证的中断。
+触顶后的处置是**可见地结束**（commit id: b3a29f）：任务以明确的失败结果收场（工具调用返回错误结果、压缩报 compactionFailure、运行以 `runFailure` 的 `restart_limit` 结束、扩展类型的任务记为 faulted），并上报 `task_interrupted`（`types.ts:157-183`）；要再跑就重新提交，而不是停驻在一个需要人记得的 blocked 状态、等人显式调用 retryTask() 才恢复。宿主死亡时进行中的请求与轮询也计入同一套重试策略：进行中的那次算一次失败尝试，走同样的退避、保留已完成的部分，醒来后继续轮询同一个延迟句柄；重试用尽，运行以 `runFailure` 的 `interrupted` 收场——"进程死过"在任务记录里留下的是次数与原因，而不是一个查无对证的中断。
 
-调度 pass 与通知之间也补掉了一处竞态（commit id: e50dc7）：预约或 finalize pass 在决策区等待期间清理自己的共享集合时，会把发布刚排进来的 waiter 与 holder 一起擦掉——最后一个被等待的任务恰在 pass 规划期间结束，等待它的任务就永远停在 waiting（或 completing 的空闲等待永远不醒）。现在每个 pass 在规划之前先把自己的候选与 finalize 检查从待处理集合里取走，规划期间新到的通知留给下一个 pass（`packages/durable/src/harness/scheduler.ts:373-378` 的集合注释、`:2010-2029` 的换集与合并）。
+调度 pass 与通知之间的一处竞态也已消除（commit id: e50dc7）：预约或 finalize pass 在决策区等待期间清理自己的共享集合时，会把发布刚排进来的 waiter 与 holder 一起擦掉——最后一个被等待的任务恰在 pass 规划期间结束，等待它的任务就永远停在 waiting（或 completing 的空闲等待永远不醒）。现在每个 pass 在规划之前先把自己的候选与 finalize 检查从待处理集合里取走，规划期间新到的通知留给下一个 pass（`packages/durable/src/harness/scheduler.ts:373-378` 的集合注释、`:2010-2029` 的换集与合并）。
 
-第二，**等待是持久状态**（commit id: f75b32）。sleeping 状态的结构是 `{ status: "sleeping", checkpoint, until }`（types.ts:622-631）：任务睡到 Harness 时钟到达 `until`，从 checkpoint 恢复；睡眠期间不持有任何调用句柄，deadline 存进 SQLite，进程重启后依然有效。这跟普通的 `sleep` 有本质区别——以前的 `runtime.sleep` 是进程内概念，进程一死睡眠就丢。"三小时后重试"在长跑 agent 里是常见需求，值得一个专门的状态。
+第二，**等待是持久状态**（commit id: f75b32）。sleeping 状态的结构是 `{ status: "sleeping", checkpoint, until }`（types.ts:622-631）：任务睡到 Harness 时钟到达 `until`，从 checkpoint 恢复；睡眠期间不持有任何调用句柄，deadline 存进 SQLite，进程重启后依然有效。这跟普通的 `sleep` 有本质区别——以前的 `runtime.sleep` 是进程内概念，进程一死睡眠就丢。"三小时后重试"在长时间运行的 agent 里是常见需求，值得一个专门的状态。
 
-第三，**时间可以外包给宿主**（timers.ts，79 行）。进程都不在了，到点谁来叫醒？`HarnessOptions.setTimer` 让宿主接管全部定时，`onWake` 与 `Harness.wake()` 让宿主自己唤醒进程，`scheduler.resume()`（harness/scheduler.ts:423-427）把到期的 sleeping 任务变回可运行——宿主可以用 Cloudflare Durable Object 的 alarm 接管所有定时。默认实现 `nativeTimer` 包 setTimeout，超长延迟分步等待（单次上限约 24.8 天，setTimeout 本身的硬性上限）。timers.ts:10 有一个 Cloudflare Workers 特判：在 Workers 里，一个挂着回调的定时器会让 Durable Object 无法休眠、持续计费，所以"只负责释放内存"的后台定时器在 Workers 里直接拒绝。`hostTimers()` 把宿主的定时器分两类：foreground 的（负责调节或恢复工作）宿主拒绝时退回 setTimeout 并上报一次；background 的（只释放内存）宿主拒绝就放弃——两类定时器的必要性不同，API 上就分开了。
+第三，**时间可以外包给宿主**（timers.ts，79 行）。进程都不在了，到点谁来叫醒？`HarnessOptions.setTimer` 让宿主接管全部定时，`onWake` 与 `Harness.wake()` 让宿主自己唤醒进程，`scheduler.resume()`（harness/scheduler.ts:423-427）把到期的 sleeping 任务变回可运行——宿主可以用 Cloudflare Durable Object 的 alarm 接管所有定时。默认实现 `nativeTimer` 包 setTimeout，超长延迟分步等待（单次上限约 24.8 天，setTimeout 本身的硬性上限）。timers.ts:10 有一个 Cloudflare Workers 特判：在 Workers 里，一个带着回调的定时器会让 Durable Object 无法休眠、持续计费，所以"只负责释放内存"的后台定时器在 Workers 里直接拒绝。`hostTimers()` 把宿主的定时器分两类：foreground 的（负责调节或恢复工作）宿主拒绝时退回 setTimeout 并上报一次；background 的（只释放内存）宿主拒绝就放弃——两类定时器的必要性不同，API 上就分开了。
 
 第四，**等什么也可以声明，工具本身也能等**（commit id: 473515）。信号成为一等公民：`defineSignal` 声明一个带 schema 的信号类型（`packages/durable/src/signals.ts:70`），`harness.signal()` 或事务里的 `tx.signal()` 投递，任务运行时、钩子与工具都能 `readSignal()` 读（`signals.ts:227`）；睡眠可以只等信号（可带 `until` 上限），被唤醒的任务能读到唤醒原因，等待可以声明 "any" 策略——任一信号到达就醒。durable 自己也用它：嵌套工具调用的结算由内置的 `SubmissionSettled` 信号通知（`signals.ts:165`）。配套地，工具的 `execute()` 可以返回一个 park（`{ sleep }` 或 `{ wait }`）而不是结果（`packages/durable/src/harness/parks.ts:6` 的 `isPark`），调用进入 parked 阶段（`packages/durable/src/harness/tool.ts:102` 的检查点），被唤醒后重新解析工具、带着唤醒原因与上次停靠的值重跑 `execute()`（`tool.ts:211`）；`durationMs` 因此从第一次运行一直跨到最终结果。
 
@@ -257,37 +314,37 @@ park 的形状有硬校验（`parks.ts:27` 的 `parkError`）：`sleep` 与 `wai
 
 当一条会话的活跃工作全部停驻时，它保留的上下文缓存照常按过期规则释放——停驻不阻止回收。
 
-### 在哪跑：可替换的执行环境
+### 在哪运行：可替换的执行环境
 
-工具干活的环境被抽象成 `ExecutionEnv` 接口：位置式读文件（不跟符号链接）、分页列目录、不经 shell 的 argv 数组执行、目录监视（网络文件系统自动退到轮询）、伪终端（pty，vim 这类全屏交互程序因此能用，Unix 专用）、整棵文件树列举。贯穿的关键词是**有界**：读工具一次遍历定位行段、shell 输出只保留尾部窗口并报告准确的跳过计数、进度提交节流可配置。read 工具读图片返回图片块加说明，限额取会话模型自己的设置；图片必须整体读，读的途中文件变了就整张重读——跟可以边长边读的文本文件不同，这条边界写进了接口语义。扩展经 `pi.exec` 跑命令也有同样的边界（`packages/coding-agent/src/core/exec.ts`）：输出上限 `maxBuffer` 默认取 256 MiB 与运行时字符串上限中较小的一个（`exec.ts:10`），非法的显式上限在启动命令之前就拒绝；输出超限时命令被终止，结果带 `truncated: true`、`killed: true` 与非零退出码（`exec.ts:37-39`），输出管道随之关闭，免得命令的后代进程把调用方挂住，不完整的 UTF-8 尾字节丢弃；无视 SIGTERM 的子进程会升级到 SIGKILL。
+工具执行所处的环境被抽象成 `ExecutionEnv` 接口：位置式读文件（不跟符号链接）、分页列目录、不经 shell 的 argv 数组执行、目录监视（网络文件系统自动退到轮询）、伪终端（pty，vim 这类全屏交互程序因此能用，Unix 专用）、整棵文件树列举。贯穿的关键词是**有界**：读工具一次遍历定位行段、shell 输出只保留尾部窗口并报告准确的跳过计数、进度提交节流可配置。read 工具读图片返回图片块加说明，限额取会话模型自己的设置；图片必须整体读，读的途中文件变了就整张重读——跟可以边长边读的文本文件不同，这条边界写进了接口语义。扩展经 `pi.exec` 执行命令也有同样的边界（`packages/coding-agent/src/core/exec.ts`）：输出上限 `maxBuffer` 默认取 256 MiB 与运行时字符串上限中较小的一个（`exec.ts:10`），非法的显式上限在启动命令之前就拒绝；输出超限时命令被终止，结果带 `truncated: true`、`killed: true` 与非零退出码（`exec.ts:37-39`），输出管道随之关闭，免得命令的后代进程让调用方一直等待，不完整的 UTF-8 尾字节丢弃；无视 SIGTERM 的子进程会升级到 SIGKILL。
 
 退出码的语义补过一处（commit id: a83b75）：被信号终止的命令此前映射成退出码 0——Node 对信号终止的进程不给 exit code，`code ?? 0` 让超时、崩溃（SIGSEGV）乃至被 OOM killer 终止的命令都读作成功；现在按 128 加信号编号报告（SIGTERM 即 143），`killed` 只说明信号发出过、退出码才说明结局（`packages/coding-agent/src/core/exec.ts:37`）。输出保留也修了一个边角（commit id: 935f0a）：命令先打印一行短输出、再打印一条超长行时，滚动尾窗口按字节裁剪后只剩超长行的尾部，快照再把残缺的首行整行丢弃，工具返回空输出、页脚还显示 `lines 3-2 of 2` 这样的倒错区间（`grep -n` 打中压缩成一行的 bundle 时常遇到）；现在这种"尾行就是全部输出"的情况保留该行（`packages/coding-agent/src/core/tools/output-accumulator.ts:35`）。
 
-环境可以搬到别的机器：pi-env 包把执行环境放到 SSH 远端（`RemoteExecutionEnv`，结果语义与本地一致，靠一个 Rust 守护进程支撑，覆盖四大平台）。验证方式是 `packages/durable/test-workers/` 用 Cloudflare 官方运行时 workerd 跑真实的 Durable Object 唤醒测试（commit id: ea7c64）——测试环境和目标宿主一致，模拟环境全绿不代表真机能过。
+环境可以搬到别的机器：pi-env 包把执行环境放到 SSH 远端（`RemoteExecutionEnv`，结果语义与本地一致，靠一个 Rust 守护进程支撑，覆盖四大平台）。验证方式是 `packages/durable/test-workers/` 用 Cloudflare 官方运行时 workerd 运行真实的 Durable Object 唤醒测试（commit id: ea7c64）——测试环境和目标宿主一致，模拟环境全绿不代表真机能过。
 
-远端守护进程自己被终止时，它起的命令不能变成没人管的进程（commit id: b6d5c2）。此前 `Connection.close()` 结束标准输入后立刻发 SIGTERM，守护进程不处理这个信号、死在"输入结束就清理全部命令"的逻辑之前，运行中的命令被过继给 init（Linux 里收养失去父进程的进程的系统进程）；现在守护进程在启动任何线程之前阻塞 SIGTERM、SIGINT、SIGHUP，在自己的线程上等待它们（`packages/env/daemon/src/sys/unix.rs:286-302`），退出前终止它启动的每一个进程组——协议文档把"连接断开或守护进程停止即停止远程命令"写成了保证（`packages/env/docs/protocol.md:65-66`）；Windows 上由 job object 随守护进程一起杀命令。
+远端守护进程自己被终止时，它启动的命令不能变成没人管的进程（commit id: b6d5c2）。此前 `Connection.close()` 结束标准输入后立刻发 SIGTERM，守护进程不处理这个信号、死在"输入结束就清理全部命令"的逻辑之前，运行中的命令被过继给 init（Linux 里收养失去父进程的进程的系统进程）；现在守护进程在启动任何线程之前阻塞 SIGTERM、SIGINT、SIGHUP，在自己的线程上等待它们（`packages/env/daemon/src/sys/unix.rs:286-302`），退出前终止它启动的每一个进程组——协议文档把"连接断开或守护进程停止即停止远程命令"写成了保证（`packages/env/docs/protocol.md:65-66`）；Windows 上由 job object 随守护进程一起终止命令。
 
-辅助线程起不来的情况也有了明确的失败形状（commit id: 92c1da）：容器的 cgroup `TasksMax` 或 `RLIMIT_NPROC` 触顶时 `thread::spawn` 会 panic，exec 请求收不到回复、cancel 与 kill 无人接、子进程继续跑；现在改用返回 `io::Result` 的 `thread::Builder::spawn`，失败即停止、中断已起的读取线程、终止进程组、回收子进程，以 `spawn_error` 回复（`packages/env/daemon/src/exec.rs:279`）。守护进程也学会养长驻程序了（commit id: 9c9ce8）：新的 process 操作用管道接管一个程序的 stdin、stdout、stderr，给"在标准输入输出上说协议"的程序用（典型如 MCP 服务器）——`processWrite` 与 `processCloseStdin` 按到达顺序写 stdin，输出按流给原始字节，取消或连接断开就终止进程组；`hello` 在 features 里报告该能力，客户端入口是 `openProcess()`（`packages/env/src/process.ts:81`）。
+辅助线程启动失败的情况也有明确的失败形状（commit id: 92c1da）：容器的 cgroup `TasksMax` 或 `RLIMIT_NPROC` 触顶时 `thread::spawn` 会 panic，exec 请求收不到回复、cancel 与 kill 无人接、子进程继续执行；现在改用返回 `io::Result` 的 `thread::Builder::spawn`，失败即停止、中断已启动的读取线程、终止进程组、回收子进程，以 `spawn_error` 回复（`packages/env/daemon/src/exec.rs:279`）。守护进程也支持长驻程序（commit id: 9c9ce8）：新的 process 操作用管道接管一个程序的 stdin、stdout、stderr，给"在标准输入输出上说协议"的程序用（典型如 MCP 服务器）——`processWrite` 与 `processCloseStdin` 按到达顺序写 stdin，输出按流给原始字节，取消或连接断开就终止进程组；`hello` 在 features 里报告该能力，客户端入口是 `openProcess()`（`packages/env/src/process.ts:81`）。
 
-Windows 上顺带修了一个老毛病：子进程管道的读写此前是同步阻塞调用，后代进程握着管道不放时 exec 的读取线程就永远卡住；现在读写各跑各的 overlapped 操作、每 100 毫秒看一眼停止标记。进程的启动、回收、argv 解析与目标查找在 exec、pty、process 三种操作之间共享，进程程序退出时它留下的运行物也会被终止（commit id: 032656）。
+Windows 上另有一处老问题已处理：子进程管道的读写此前是同步阻塞调用，后代进程握着管道不放时 exec 的读取线程就永远卡住；现在读写各自执行 overlapped 操作、每 100 毫秒检查一次停止标记。进程的启动、回收、argv 解析与目标查找在 exec、pty、process 三种操作之间共享，进程程序退出时它留下的运行物也会被终止（commit id: 032656）。
 
-会话规模上的两处边界随后都修了。超大会话加载此前会抛 `RangeError: Maximum call stack size exceeded`（commit id: cb1205）：`buildContextEntries` 用展开运算把最后一次压缩之后的条目一次性压入数组，参数个数达到约 12 万时溢栈，此后该会话的上下文重建、用量查询、`--session` 打开全部失败；改为普通循环追加（`packages/coding-agent/src/core/session-manager.ts:512`），条目与顺序不变。Windows 关闭控制台窗口时不再留下没清理的子进程（commit id: 31b407）：三种模式（交互、print、RPC）在所有平台都监听 `SIGHUP`（Windows 上 libuv 在控制台窗口关闭时发出它，之后系统约 5 秒结束进程）；`killTrackedDetachedChildren()` 在 Windows 改为一次 `taskkill /F /T /PID a /PID b ...` 并同步等待（`packages/coding-agent/src/utils/shell.ts:211`，`spawnSync`，2 秒超时），因为原来异步逐进程调用会被紧接着的 `process.exit` 抢先，父进程一死 `taskkill /T` 就找不到 shell 的子进程；交互模式正常退出与 RPC 的 `shutdown()` 在 `dispose()` 之后再杀一次，因为 `dispose()` 只异步启动用户 `!` 命令或 RPC `bash` 命令的终止。
+会话规模上有两处边界处理。超大会话加载此前会抛 `RangeError: Maximum call stack size exceeded`（commit id: cb1205）：`buildContextEntries` 用展开运算把最后一次压缩之后的条目一次性压入数组，参数个数达到约 12 万时超出调用深度上限，此后该会话的上下文重建、用量查询、`--session` 打开全部失败；改为普通循环追加（`packages/coding-agent/src/core/session-manager.ts:512`），条目与顺序不变。Windows 关闭控制台窗口时不再留下没清理的子进程（commit id: 31b407）：三种模式（交互、print、RPC）在所有平台都监听 `SIGHUP`（Windows 上 libuv 在控制台窗口关闭时发出它，之后系统约 5 秒结束进程）；`killTrackedDetachedChildren()` 在 Windows 改为一次 `taskkill /F /T /PID a /PID b ...` 并同步等待（`packages/coding-agent/src/utils/shell.ts:211`，`spawnSync`，2 秒超时），因为原来异步逐进程调用会被紧接着的 `process.exit` 抢先，父进程一死 `taskkill /T` 就找不到 shell 的子进程；交互模式正常退出与 RPC 的 `shutdown()` 在 `dispose()` 之后再终止一次，因为 `dispose()` 只异步启动用户 `!` 命令或 RPC `bash` 命令的终止。
 
 文档写明 Windows 上 `session_shutdown` 只有约 5 秒；`taskkill /T` 找不到父进程已经退出的进程（`bash -c "sleep 300; echo x"` 里的 `sleep`），这一缺口需要作业对象才能解决。
 
 ## 安全与审批
 
-pi 在这个问题上的选择是公开承认"不做"。README 原话：Pi 不包含内置权限系统来限制文件系统、进程、网络或凭证的访问，默认以启动它的那个用户和进程的权限运行。`docs/security.md` 把理由讲得很直白：进程内做一半的沙箱，容易被误解成安全边界，而它其实还依赖宿主 shell、文件系统、包管理器、凭证和扩展代码；真正的隔离只能来自操作系统层或虚拟化/容器边界。
+这一章回答的问题是：pi 对文件、进程、网络和凭证的访问做了哪些限制。答案是公开承认"不做"。README 原话：Pi 不包含内置权限系统来限制文件系统、进程、网络或凭证的访问，默认以启动它的那个用户和进程的权限运行。`docs/security.md` 把理由讲得很直白：进程内做一半的沙箱，容易被误解成安全边界，而它其实还依赖宿主 shell、文件系统、包管理器、凭证和扩展代码；真正的隔离只能来自操作系统层或虚拟化/容器边界。
 
-替代方案给得很全（`docs/containerization.md`），四种容器化模式：Gondolin 扩展（只把内置工具和 `!` 命令路由进本地 Linux 微虚拟机，pi 本体和模型凭证留在宿主机）、纯 Docker（最简单，但 API key 也进了容器）、OpenShell（策略控制的沙箱，文件/进程/网络/凭证/推理调用都可设策略）、Docker Sandboxes（凭证不进容器：容器里放占位符，出口代理替换成真值）。这跟很多产品"内置审批弹窗、命令名单"的做法形成对照：内置护栏开箱省心，但边界模糊；外置边界要求使用者有安全意识，但程序简单透明、隔离强度高。两条路线各有道理，pi 的做法是把选择、理由、替代方案全部写进文档——包括坦承"来自仓库文件的提示注入（藏在文档或代码注释里诱导模型干坏事的文本）是本地 agent 的预期风险，pi 无法可靠防止"。防不住的明说，方案给全，剩下交给使用者判断。
+约束之下，替代方案给得很全（`docs/containerization.md`），四种容器化模式：Gondolin 扩展（只把内置工具和 `!` 命令路由进本地 Linux 微虚拟机，pi 本体和模型凭证留在宿主机）、纯 Docker（最简单，但 API key 也进了容器）、OpenShell（策略控制的沙箱，文件/进程/网络/凭证/推理调用都可设策略）、Docker Sandboxes（凭证不进容器：容器里放占位符，出口代理替换成真值）。这跟很多产品"内置审批弹窗、命令名单"的做法形成对照：内置护栏开箱省心，但边界模糊；外置边界要求使用者有安全意识，但程序简单透明、隔离强度高。两条路线各有道理，pi 的做法是把选择、理由、替代方案全部写进文档——包括坦承"来自仓库文件的提示注入（藏在文档或代码注释里诱导模型做坏事的文本）是本地 agent 的预期风险，pi 无法可靠防止"。防不住的明说，方案给全，剩下交给使用者判断。
 
-它做的唯一一道守卫是**项目信任**：启动时发现项目里有会自动执行的本地资源（`.pi/` 配置、扩展、技能），而你没有对这个目录做过决定，pi 会先问一句"信任这个项目吗"，决定存在 `~/.pi/agent/trust.json`。定位是输入加载守卫——防陌生仓库偷改配置，不是沙箱。已保存的决定优先于自动信任：项目里没有任何需要信任的资源时，此前"不信任"的决定会被跳过、`ctx.isProjectTrusted()` 照样返回 true，现在以保存的决定为准（commit id: 31ade0）。连接外部工具时的身份校验做得很细：OAuth（开放授权协议）凭证按服务器名加网址分开存（同一个网址的不同服务器可以登不同账号）、RFC 9207（一项规定授权响应必须带签发者标识的标准）的 `iss` 参数校验防授权响应冒名，连服务器元数据都没发现的情况下 `iss` 一律拒绝，不给冒名者留模糊地带。
+它做的唯一一道守卫是**项目信任**：启动时发现项目里有会自动执行的本地资源（`.pi/` 配置、扩展、技能），而你没有对这个目录做过决定，pi 会先问一句"信任这个项目吗"，决定存在 `~/.pi/agent/trust.json`。定位是输入加载守卫——防陌生仓库偷改配置，不是沙箱。已保存的决定优先于自动信任：项目里没有任何需要信任的资源时，保存的"不信任"决定此前会被跳过、`ctx.isProjectTrusted()` 照样返回 true，现在以保存的决定为准（commit id: 31ade0）。连接外部工具时的身份校验做得很细：OAuth（开放授权协议）凭证按服务器名加网址分开存（同一个网址的不同服务器可以登不同账号）、RFC 9207（一项规定授权响应必须带签发者标识的标准）的 `iss` 参数校验防授权响应冒名，连服务器元数据都没发现的情况下 `iss` 一律拒绝，不给冒名者留模糊地带。
 
-启动阶段的等待也开始按程序状态协议上报（commit id: 27a40e、642a705e）：项目信任、首次安装、扩展弹窗这类启动对话框此前只出现在界面里，外部驱动看不见 pi 在等谁；现在交互模式启动前弹的对话框以 blocked 程序状态上报（OSC 7501，`packages/coding-agent/src/cli/startup-ui.ts:134`），RPC 客户端与终端集成能看到"正被哪个问题阻塞"。上报的 kind（permission 许可 / question 文字回答 / auth 凭据）不再按对话框类型猜——select 与 input 一律报 question、confirm 报 permission 曾把两处报错：项目信任询问是 select（五个选项）却报成 question，首次安装的使用数据同意同样报错；对话框选项加了 `blockedKind` 字段（`packages/coding-agent/src/core/extensions/types.ts:125`），项目信任显式报 permission（`packages/coding-agent/src/cli/project-trust.ts:47`）。
+启动阶段的等待也按程序状态协议上报（commit id: 27a40e、642a705e）：项目信任、首次安装、扩展弹窗这类启动对话框此前只出现在界面里，外部驱动看不见 pi 在等谁；现在交互模式启动前弹的对话框以 blocked 程序状态上报（OSC 7501，`packages/coding-agent/src/cli/startup-ui.ts:134`），RPC 客户端与终端集成能看到"正被哪个问题阻塞"。上报的 kind（permission 许可 / question 文字回答 / auth 凭据）不再按对话框类型猜——select 与 input 一律报 question、confirm 报 permission 曾把两处报错：项目信任询问是 select（五个选项）却报成 question，首次安装的使用数据同意同样报错；对话框选项加了 `blockedKind` 字段（`packages/coding-agent/src/core/extensions/types.ts:125`），项目信任显式报 permission（`packages/coding-agent/src/cli/project-trust.ts:47`）。
 
 ## 扩展机制
 
-扩展机制是"核心极简"策略能成立的前提。扩展就是一个导出默认工厂函数的 TypeScript 文件（用 jiti 加载，免预编译），能做的事覆盖 agent 的各个接入口：
+扩展机制是"核心极简"策略能成立的前提，这一章回答的问题是：把功能移出核心之后，扩展能不能补上空缺。扩展就是一个导出默认工厂函数的 TypeScript 文件（用 jiti 加载，免预编译），能做的事覆盖 agent 的各个接入口：
 
 | 接入口 | 扩展能做什么 |
 |---|---|
@@ -298,53 +355,69 @@ pi 在这个问题上的选择是公开承认"不做"。README 原话：Pi 不�
 | 界面 | 提供完整自定义的 TUI 组件 |
 | 存储 | 把状态写进会话文件并控制渲染 |
 
-理论上没有"核心做得到而扩展做不到"的墙，这是策略成立的前提。官方例子从权限门、git 检查点、路径保护（禁止写 `.env`），到自定义压缩、MCP 集成、SSH 远程执行，还有等结果时玩 Doom 的。分发走包清单：`package.json` 里加个 `pi` 字段声明扩展、技能、模板、主题的目录，`pi install npm:...` 或 `pi install git:...` 就能装。临时挂载的 `-e` 源不再"装一次用到底"：不固定版本的 npm 源在每次加载时查一次新版本（离线除外），有新版就按 `name@latest` 或配置的规格重装，刷新失败保留缓存里的安装；固定到分支引用的 git 源同样刷新，只有已经检出的提交哈希才跳过（commit id: cd6a8f、bec60c54）。
+理论上没有"核心做得到而扩展做不到"的墙，这是策略成立的前提。官方例子从权限门、git 检查点、路径保护（禁止写 `.env`），到自定义压缩、MCP 集成、SSH 远程执行，还有等结果时玩 Doom 的。
 
-git 源的更新也不再被一个占用的文件卡死：Windows 上另一个 pi 会话占着扩展的原生模块时 `git clean` 会失败，此前更新直接中止、留下"代码已切新 commit、依赖还是旧的"的中间态；现在失败只发一条"文件可能被另一个 pi 会话占用"的警告，照常安装新 commit 的依赖，并保留 `.pi-update-incomplete` 标记让下次更新重试清理（`packages/coding-agent/src/core/package-manager.ts:2092-2118`，（commit id: e3da24））。`pi update --extensions` 还有一处注册表缓存不同步：`npm view` 与 `npm install` 各读各的缓存文档，发布后短时间内前者报新版、后者装旧版，装完版本没变时现在给出警告（commit id: 0d23d5）。
+### 安装与更新
 
-`pi update` 现在打印实际变化：逐包列出版本从什么变成什么（npm 比安装前后的 package.json 版本，git 比提交哈希），没有变化就明说已是最新（commit id: 342514，PR 11707）；只有这次检查过的包才参与"已是最新"的结论，没查的不算（commit id: 806cdd，PR 11711）。技能（skills）遵循 Agent Skills 标准（agentskills.io），本质是按需加载的说明文档。`/reload` 不退出进程重载键位、扩展、技能、主题。扩展弹出的对话框（select/confirm/input/editor，以及内联的 `custom()` 组件）在编辑器槽位里是一个栈：第二个对话框弹出时不再顶掉第一个，关掉可见的那个就回到前一个，从 custom 组件内部再开对话框也能用；此前第二个会替换可见的那个，被替换的 promise 永远挂着不结束（`interactive-mode.ts`，（commit id: 388475））。
+分发走包清单：`package.json` 里加个 `pi` 字段声明扩展、技能、模板、主题的目录，`pi install npm:...` 或 `pi install git:...` 就能装。临时挂载的 `-e` 源不"装一次用到底"：不固定版本的 npm 源在每次加载时查一次新版本（离线除外），有新版就按 `name@latest` 或配置的规格重装，刷新失败保留缓存里的安装；固定到分支引用的 git 源同样刷新，只有已经检出的提交哈希才跳过（commit id: cd6a8f、bec60c54）。
 
-扩展代码里 `import` 的 `@earendil-works/pi-ai` 也不是裸包：加载器把它解析到一份"扩展视图"模块——兼容入口（核心入口的严格超集）之外，仍再导出 TypeBox 的 `Type`、`Static`、`TSchema` 与 `StringEnum`；pi-ai 主入口已不再再导出 TypeBox，老扩展靠这份视图不用改一行（`packages/coding-agent/src/core/extensions/loader.ts:92-96`，（commit id: 6536f8））。
+git 源的更新不会被一个占用的文件卡死：Windows 上另一个 pi 会话占着扩展的原生模块时 `git clean` 会失败，此前更新直接中止、留下"代码已切新 commit、依赖还是旧的"的中间态；现在失败只发一条"文件可能被另一个 pi 会话占用"的警告，照常安装新 commit 的依赖，并保留 `.pi-update-incomplete` 标记让下次更新重试清理（`packages/coding-agent/src/core/package-manager.ts:2092-2118`，（commit id: e3da24））。`pi update --extensions` 的注册表缓存不同步也有处理：`npm view` 与 `npm install` 各读各的缓存文档，发布后短时间内前者报新版、后者装旧版，装完版本没变时给出警告（commit id: 0d23d5）。
+
+`pi update` 打印实际变化：逐包列出版本从什么变成什么（npm 比安装前后的 package.json 版本，git 比提交哈希），没有变化就明说已是最新（commit id: 342514，PR 11707）；只有这次检查过的包才参与"已是最新"的结论，没查的不算（commit id: 806cdd，PR 11711）。
+
+### 对话框、重载与兼容入口
+
+技能（skills）遵循 Agent Skills 标准（agentskills.io），本质是按需加载的说明文档。`/reload` 不退出进程重载键位、扩展、技能、主题。扩展弹出的对话框（select/confirm/input/editor，以及内联的 `custom()` 组件）在编辑器槽位里按叠放次序管理：第二个对话框弹出时不顶掉第一个，关掉可见的那个就回到前一个，从 custom 组件内部再开对话框也能用；此前第二个会替换可见的那个，被替换的 promise 永远不会结束（`interactive-mode.ts`，（commit id: 388475））。
+
+扩展代码里 `import` 的 `@earendil-works/pi-ai` 也不是裸包：加载器把它解析到一份"扩展视图"模块——兼容入口（核心入口的严格超集）之外，仍再导出 TypeBox 的 `Type`、`Static`、`TSchema` 与 `StringEnum`；pi-ai 主入口已不再导出 TypeBox，老扩展靠这份视图不用改一行（`packages/coding-agent/src/core/extensions/loader.ts:92-96`，（commit id: 6536f8））。
+
+### MCP 集成
 
 MCP（Model Context Protocol，连接外部工具的行业标准协议）的转变说明了这条原则怎么实现。初版连 MCP 都不带，理由是这类功能"正确做法不止一种"，与其替你选一种，不如留好挂载点。到 2026-10 前后，MCP 成为内置能力：全局 `mcp.json` 注册服务器，stdio（标准输入输出）或 streamable HTTP 连接，工具和资源直接进模型上下文。原则本身没变，成本判断变了："不做的成本"超过"做的成本"时再动手。subagent、计划模式、待办清单、后台 shell 到今天仍然不在默认清单里。MCP 的实现也从 coding-agent 拆进了独立的 `packages/mcp`，服务端应用可以直接复用。
 
-OAuth 登录拆成两半：`startMcpSignIn` 发起、`completeMcpSignIn` 完成，中间隔着一次回调——回调路由、粘贴的跳转地址或本机回环监听都能接（`packages/mcp/src/oauth/sign-in.ts:76`，（commit id: bb266b））；`authorizeMcp` 增加 `refreshOnly`——刷新失败不再顺带注册客户端、也不顶掉进行中登录的 PKCE 校验值，刷新优先用存储的客户端（commit id: 797e12）。传输侧，`PipeTransport` 支持"程序由调用方自己启动"的 stdio 连接，与 `StdioTransport` 共享换行分帧与 stderr 尾巴（`packages/mcp/src/transports/lines.ts`），并接受 pi-env 的 RemoteProcess 作为对端——p2 因此能在远程执行环境上跑 stdio MCP 服务器（commit id: c158fa）。
+OAuth 登录拆成两半：`startMcpSignIn` 发起、`completeMcpSignIn` 完成，中间隔着一次回调——回调路由、粘贴的跳转地址或本机回环监听都能接（`packages/mcp/src/oauth/sign-in.ts:76`，（commit id: bb266b））；`authorizeMcp` 增加 `refreshOnly`——刷新失败不再顺带注册客户端、也不顶掉进行中登录的 PKCE 校验值，刷新优先用存储的客户端（commit id: 797e12）。传输侧，`PipeTransport` 支持"程序由调用方自己启动"的 stdio 连接，与 `StdioTransport` 共享换行分帧与 stderr 尾巴（`packages/mcp/src/transports/lines.ts`），并接受 pi-env 的 RemoteProcess 作为对端——p2 因此能在远程执行环境上运行 stdio MCP 服务器（commit id: c158fa）。
 
-卫生项：`maxMessageBytes` 也作用于 Streamable HTTP 的 JSON 响应（commit id: 4a8b60），超限的 SSE 响应流直接取消（commit id: f40984），服务器已退出时关闭 stdio 会清理子进程（commit id: 42849b）；工具命名、schema、输出上限与配置 helper 在各接入方之间共享（commit id: 76c040）。恢复路径上有一条例外规则也修了（commit id: 3345c2）：会话恢复或 `/reload` 后，`tool_search` 之前加载的 MCP 工具先挂起、等服务器重连再重新声明；此前 `setActiveToolsByName()` 只要新工具集关掉了任何工具，就把全部挂起工具一并丢弃（`packages/coding-agent/src/core/agent-session.ts:1605`）——这条规则本意是让计划模式这类整体替换生效，却误伤了"扩展注册一个加载器工具、又在 `session_start` 把它隐藏"的常见形态：恢复时加载器被当作新注册工具激活，隐藏动作随即触发全丢。
+卫生项：`maxMessageBytes` 也作用于 Streamable HTTP 的 JSON 响应（commit id: 4a8b60），超限的 SSE 响应流直接取消（commit id: f40984），服务器已退出时关闭 stdio 会清理子进程（commit id: 42849b）；工具命名、schema、输出上限与配置 helper 在各接入方之间共享（commit id: 76c040）。恢复路径上有一条例外规则的边界也定准了（commit id: 3345c2）：会话恢复或 `/reload` 后，`tool_search` 之前加载的 MCP 工具先挂起、等服务器重连再重新声明；`setActiveToolsByName()`（`packages/coding-agent/src/core/agent-session.ts:1605`）只丢弃新集合真正关掉的工具，挂起工具保留等重连。这条规则本意是让计划模式这类整体替换生效，此前的实现只要新工具集关掉了任何工具就把全部挂起工具一并丢弃，误伤了"扩展注册一个加载器工具、又在 `session_start` 把它隐藏"的常见形态：恢复时加载器被当作新注册工具激活，隐藏动作随即触发全丢。
 
-现在只有新集合真正关掉的工具才丢弃，挂起工具保留等重连。MCP 工具的结果随后按调用方分成了两条通道（commit id: 51532e、1acc72ac）。起点是"没有输出 schema 的 MCP 工具其结果走无声明结构化输出的保底路径"，被截到 50 KB / 2000 行、保留头部、图片被丢弃，代码模式脚本因此拿不到完整结果。第一处先按调用方分叉：代码模式脚本拿未截断的 content；模型路径走截断，截断后的完整文本写进会话执行环境的临时目录，返回文本末尾给出路径（`apps/p2/plugins/mcp/tools.ts:451` 的 `outputSaver`）——写文件选会话所在环境，因为 subagent 的执行环境可能在另一台机器上。
+### MCP 工具结果的两条通道
 
-第二处把机制收拢：`createMcpResultSchema`（`packages/mcp/src/result-schema.ts:26`）生成"整个 `CallToolResult`"作为输出 schema，含 `content` 数组（文本、图片、音频、资源链接、资源）、`structuredContent`（工具自身有 schema 时嵌入）与 `isError`；嵌入时 `relocateSchema`（`:62`）把 `#`、`#/...` 改写到 `#/properties/structuredContent` 之下，并区分哪些关键字的值是数据（`const`、`enum`、`default`、`examples`）、哪些是名字到 schema 的映射（`properties`、`$defs`）。
+MCP 工具的结果按调用方分成两条通道（commit id: 51532e、1acc72ac）。背景是"没有输出 schema 的 MCP 工具其结果走无声明结构化输出的保底路径"，被截到 50 KB / 2000 行、保留头部、图片被丢弃，代码模式脚本因此拿不到完整结果。
 
-声明这个 schema 之后，Durable 按 schema 校验并放行整个结果，代码模式不再被保底路径截断，错误结果也送完整内容。模型路径改用 `toMcpModelContent`（`packages/mcp/src/model-content.ts:21`）：文本块原样，内嵌文本资源解成文本，二进制资源保存到会话环境并给出路径与大小，资源链接渲染成带 URI、标题、类型、大小、说明与读取工具名的文本。两个函数从 coding-agent 移进 `pi-mcp` 由 pi 与 p2 共用（`packages/coding-agent/src/extensions/mcp/tools.ts:92`、`:143`）。代价是 MCP 工具的输出 schema 变宽、脚本侧不再有统一的体积上限，超大结果由脚本自己承担；模型路径多一次临时文件写入，环境缺失时给出"无法保存完整输出"的提示而非静默截断。
+通道的声明方式：`createMcpResultSchema`（`packages/mcp/src/result-schema.ts:26`）生成"整个 `CallToolResult`"作为输出 schema，含 `content` 数组（文本、图片、音频、资源链接、资源）、`structuredContent`（工具自身有 schema 时嵌入）与 `isError`；嵌入时 `relocateSchema`（`:62`）把 `#`、`#/...` 改写到 `#/properties/structuredContent` 之下，并区分哪些关键字的值是数据（`const`、`enum`、`default`、`examples`）、哪些是名字到 schema 的映射（`properties`、`$defs`）。声明这个 schema 之后，Durable 按 schema 校验并放行整个结果，代码模式不再被保底路径截断，错误结果也送完整内容。
 
-`session_start`（会话启动事件，扩展感知"新会话开始了"的入口）的触发语义随后补齐了一串边界（commit id: e03dca、beffcde9、6aab551a、c47ad043、18e99051）。`/reload` 之后只对真正重新绑定了扩展的宿主发事件——判定此前看的是宿主设没设界面上下文、命令动作、关停处理器或错误监听器，`bindExtensions({})`（空绑定）的宿主就此漏发；RPC 模式的 `new_session`、`switch_session`、`fork`、`clone` 此前把 `session_start` 与 `resources_discover` 各跑两遍、中间没有 `session_shutdown`，现在只发一次；`--mode json` 此前在扩展绑定之后才订阅事件，`session_start` 处理器里发出的事件（扩展在会话开始时写入的自定义条目）先于订阅发生、输出里看不到，现在先订阅再绑定；会话替换（`/new`、`/resume`、`/fork`、导入、RPC 换会话、扩展的 `ctx.newSession()` 等）时运行时工厂返回的诊断——设置错误、项目信任警告、扩展加载错误——此前只在启动时报告，替换时也报告了。
+模型路径用 `toMcpModelContent`（`packages/mcp/src/model-content.ts:21`）转换：文本块原样，内嵌文本资源解成文本，二进制资源保存到会话环境并给出路径与大小，资源链接渲染成带 URI、标题、类型、大小、说明与读取工具名的文本。超出体积的结果，截断后的完整文本写进会话执行环境的临时目录、返回文本末尾给出路径（`apps/p2/plugins/mcp/tools.ts:451` 的 `outputSaver`）——写文件选会话所在环境，因为 subagent 的执行环境可能在另一台机器上。两个函数从 coding-agent 移进 `pi-mcp` 由 pi 与 p2 共用（`packages/coding-agent/src/extensions/mcp/tools.ts:92`、`:143`）。代价是 MCP 工具的输出 schema 变宽、脚本侧不再有统一的体积上限，超大结果由脚本自己承担；模型路径多一次临时文件写入，环境缺失时给出"无法保存完整输出"的提示而非静默截断。
+
+### session_start 与 pi.events
+
+`session_start`（会话启动事件，扩展感知"新会话开始了"的入口）的触发语义覆盖一串边界（commit id: e03dca、beffcde9、6aab551a、c47ad043、18e99051）。`/reload` 之后只对真正重新绑定了扩展的宿主发事件——判定此前看的是宿主设没设界面上下文、命令动作、关停处理器或错误监听器，`bindExtensions({})`（空绑定）的宿主就此漏发；RPC 模式的 `new_session`、`switch_session`、`fork`、`clone` 此前把 `session_start` 与 `resources_discover` 各执行两遍、中间没有 `session_shutdown`，现在只发一次；`--mode json` 此前在扩展绑定之后才订阅事件，`session_start` 处理器里发出的事件（扩展在会话开始时写入的自定义条目）先于订阅发生、输出里看不到，现在先订阅再绑定；会话替换（`/new`、`/resume`、`/fork`、导入、RPC 换会话、扩展的 `ctx.newSession()` 等）时运行时工厂返回的诊断——设置错误、项目信任警告、扩展加载错误——此前只在启动时报告，替换时也报告了。
 
 扩展收事件的另一条路 `pi.events`（底层事件流的直接订阅）的处理错误此前无声，现在与 `pi.on` 处理器一样按扩展错误报告。
 
-工具多到不适合全量出现在模型面前时，有两条现成的路：延迟加载（工具注册标记 deferred，不主动提供，直到 modelTools 指名，支持增删）和检索（`tool_search` 扩展，BM25 按词频打分的关键词检索，模型先搜再取）。检索的排序在 10 月末定形为多字段 BM25 排序器，规则三级（commit id: cc44fa、e033f255）：查询恰好是某个工具的全名（或 `名字__` 前缀）时，该工具直接排第一；否则先比匹配到的查询词个数——不管词命中在名字还是描述上，匹配更多词的排前面；词数相同再比 BM25 分数。分值上工具名一个词的权重约是描述里一个词的三倍（按逆文档频率加权，`packages/coding-agent/src/extensions/tool-search/tool.ts:179`），命名空间字段权重减半且不参与按长度归一（`:245-247`）。
+### 工具检索：deferred 与 tool_search
+
+工具多到不适合全量出现在模型面前时，有两条现成的路：延迟加载（工具注册标记 deferred，不主动提供，直到 modelTools 指名，支持增删）和检索（`tool_search` 扩展，BM25 按词频打分的关键词检索，模型先搜再取）。检索的排序是多字段 BM25 排序器，规则三级（commit id: cc44fa、e033f255）：查询恰好是某个工具的全名（或 `名字__` 前缀）时，该工具直接排第一；否则先比匹配到的查询词个数——不管词命中在名字还是描述上，匹配更多词的排前面；词数相同再比 BM25 分数。分值上工具名一个词的权重约是描述里一个词的三倍（按逆文档频率加权，`packages/coding-agent/src/extensions/tool-search/tool.ts:179`），命名空间字段权重减半且不参与按长度归一（`:245-247`）。
 
 分词对非 ASCII 文本走 `Intl.Segmenter` 的词级切分，中文这类无空格语言因此能命中；纯 ASCII 仍走按空格切分的快路径（commit id: 79006f，PR 11037，`tool.ts:76-92`）。durable 侧的 `tool_search` 与 codemode 的 `searchTools()` 持有同一份排序器并保持同步（`packages/durable/src/search.ts:1-3`，（commit id: c7372a））。给程序用的接入形态也齐全：交互 TUI、`-p` 打印模式（可接管道）、`--mode json`（事件按 JSON 行输出）、`--mode rpc`（stdin/stdout 的 JSONL 帧，供非 Node 语言集成）、SDK（`createAgentSession` 把整个编码 agent 嵌进你自己的应用）。
 
 ## 并发与多任务
 
-pi 的多任务长在 durable 的任务系统上，核心是结构化并发（structured concurrency：子任务的生死严格框在父任务的生命周期内）。任务显式归属成树——每个任务归属一个会话或另一个任务，父任务被中止时子任务先停；等待原语显式选 `failFast`（一个失败全体失败）或 `allSettled`（等全部结束），没有默认的模糊行为。任务本身是有阶段的持久状态机：`defineTask` 声明阶段表，每个阶段一次调用、一次决策提交，返回类型化的下一状态。
+pi 的多任务构建在 durable 的任务系统上，这一章回答的问题是：多个任务、多个会话同时运行时，归属、等待与失败怎么界定。核心是结构化并发（structured concurrency：子任务的生死严格框在父任务的生命周期内）。任务显式归属成树——每个任务归属一个会话或另一个任务，父任务被中止时子任务先停；等待原语显式选 `failFast`（一个失败全体失败）或 `allSettled`（等全部结束），没有默认的模糊行为。任务本身是有阶段的持久状态机：`defineTask` 声明阶段表，每个阶段一次调用、一次决策提交，返回类型化的下一状态。
 
 pi 没有单独的"agent team"抽象。多代理协作由既有机制表达：子任务是任务树上的节点，跨会话并行靠会话派生（fork，见"特色模块"的 chord 一节）与子任务归属；谁在等谁、谁卡住了，由任务图统一给出。这是这套设计的取舍——团队协作被还原成"有归属的子任务"这一个概念，少一层抽象，代价是没有为长程团队任务定制的高层协议。
 
 ### subagent：任务树里的子 agent
 
-派生能力是**工具可以调工具**（2026-10-09 起）：`ToolExecutionApi.executeTool()` 让一个工具在执行中把另一个工具当作独立的 pi.tool 子任务跑起来。任务归调用者所有，按调用键挂接，重启后能安全地重新接上。
+派生能力是**工具可以调工具**（2026-10-09 起）：`ToolExecutionApi.executeTool()` 让一个工具在执行中把另一个工具当作独立的 pi.tool 子任务运行起来。任务归调用者所有，按调用键挂接，重启后能安全地重新接上。
 
 生命周期与结果都跟着任务走：子任务的结果存进调用者自己的嵌套结果文档，直到整个调用结算；工具可以声明 `structuredOutputSchema`，产出经校验的结构化输出；`pi.live.nestedTools` 面板能看到每次嵌套调用执行了什么、结果是什么。这个能力配合持久化，subagent 就不是产品功能，而是任务系统的自然形态。
 
 ### 调度器：三个细节
 
-状态按活的工作定界（2026-10-11）：以前每条见过的会话归属边都记到进程结束，现在只有下方还有活任务时才保留归属链——活父任务下 1 万个已结束的 subagent 循环，需要记的归属边从 10001 条降到 1 条。
+第一，状态按活的工作定界（2026-10-11）：以前每条见过的会话归属边都记到进程结束，现在只有下方还有活任务时才保留归属链——活父任务下 1 万个已结束的 subagent 循环，需要记的归属边从 10001 条降到 1 条。
 
-空闲检查与唤醒不再随会话数变贵（commit id: 35dfa7）：此前每个改动了任务的提交之后，调度器要重查每一个保有上下文缓存的会话，`wake()` 则扫全部活任务找最早醒的；现在提交只重查上方有任务变化的会话链，空闲上下文的过期改走按首次空闲时刻排序的索引（`packages/durable/src/harness/scheduler.ts:318-321`），过期与"找下一个"都不必扫全表，`wake()` 直接从睡眠集合取最早的那个（`:522-527`）。作者报告 2048 个会话的压测吞吐从约 100 升到 805 runs/s（提交说明数字，未独立复测）。
+第二，空闲检查与唤醒不随会话数变贵（commit id: 35dfa7）：此前每个改动了任务的提交之后，调度器要重查每一个保有上下文缓存的会话，`wake()` 则扫全部活任务找最早醒的；现在提交只重查上方有任务变化的会话链，空闲上下文的过期改走按首次空闲时刻排序的索引（`packages/durable/src/harness/scheduler.ts:318-321`），过期与"找下一个"都不必扫全表，`wake()` 直接从睡眠集合取最早的那个（`:522-527`）。作者报告 2048 个会话的压测吞吐从约 100 升到 805 runs/s（提交说明数字，未独立复测）。
 
-任务图（taskGraph）对外可见，访问方式是订阅：`watchTaskGraph()`（`packages/durable/src/harness/harness.ts:364`）推送任务图的变化流，节点带 blocked 属性，谁卡住了、为什么一眼可见。配合 `settings.afterFailedRun`（任务失败后，排在它后面的输入保留、继续还是撤回）与会话 fork（分支带自己的任务和文档独立演化），多任务的可观测和可处置都齐了。
+第三，任务图（taskGraph）对外可见，访问方式是订阅：`watchTaskGraph()`（`packages/durable/src/harness/harness.ts:364`）推送任务图的变化流，节点带 blocked 属性，谁卡住了、为什么一眼可见。配合 `settings.afterFailedRun`（任务失败后，排在它后面的输入保留、继续还是撤回）与会话 fork（分支带自己的任务和文档独立演化），多任务的可观测和可处置都齐了。
 
 ### 只读副本
 
@@ -352,9 +425,11 @@ pi 没有单独的"agent team"抽象。多代理协作由既有机制表达：�
 
 ## 可观测性
 
-2026-10-18 起遥测是 pi 的正式能力，从契约到存储是贯通的一条线。基础件（`packages/telemetry`）有三个选择：传播协议不透明（`TelemetryCarrier` 就是 `Record<string, string>`，不绑定 W3C traceparent 之类的具体格式）；span 链接是一等公民（span 是一次有起止的操作记录，链接把相关的 span 连起来）；声明式 schema 加编译期类型检查——`defineTelemetrySchema`（telemetry/src/index.ts:108）声明 span、事件、指标的属性类型、必选性、枚举值，属性用错名字或枚举值在编译期就报错。遥测字段打错名字通常要到线上看数据时才发现，编译期拦下来成本低得多。配套的适配器一致性测试套件：任何人写 OpenTelemetry/Sentry 适配器，跑同一套测试即验证。
+## 可观测性
 
-durable 的遥测词汇有一条写在注释里的原则："IDs address durable records, never content"——遥测只带任务 ID、提交 ID 这类记录标识，绝不携带对话内容。两个 span 的边界划得很清楚：`pi.durable.submit`（提交的准入与落库）和 `pi.durable.phase`（一次任务阶段调用及其决策提交），后者描述明确写了"绝不是一次等待或重启"——等待与重启不是执行，不产生 span。pi-ai 侧的事件只有 `first_chunk` 和 `block`，绝不按 delta 记——一个长回复按 delta 记就是上万条事件。span 的定义粒度、事件的记录粒度，是遥测系统最容易失控的两个地方，pi 在 schema 里就限死了。
+2026-10-18 起遥测是 pi 的正式能力，从契约到存储是贯通的一条线。基础件（`packages/telemetry`）有三个选择：传播协议不透明（`TelemetryCarrier` 就是 `Record<string, string>`，不绑定 W3C traceparent 之类的具体格式）；span 链接是一等公民（span 是一次有起止的操作记录，链接把相关的 span 连起来）；声明式 schema 加编译期类型检查——`defineTelemetrySchema`（telemetry/src/index.ts:108）声明 span、事件、指标的属性类型、必选性、枚举值，属性用错名字或枚举值在编译期就报错。遥测字段打错名字通常要到线上看数据时才发现，编译期拦下来成本低得多。配套的适配器一致性测试套件：任何人写 OpenTelemetry/Sentry 适配器，执行同一套测试即验证。
+
+durable 的遥测词汇有一条写在注释里的原则："IDs address durable records, never content"——遥测只带任务 ID、提交 ID 这类记录标识，绝不携带对话内容。两个 span 的边界划得很清楚：`pi.durable.submit`（提交的准入与落库）和 `pi.durable.phase`（一次任务阶段调用及其决策提交），后者描述明确写了"绝不是一次等待或重启"——等待与重启不是执行，不产生 span。pi-ai 侧的事件只有 `first_chunk` 和 `block`，绝不按 delta 记——一个长回复按 delta 记就是上万条事件。span 的定义粒度、事件的记录粒度，是遥测系统最容易失控的两个地方，pi 在 schema 里就固定了。
 
 遥测和主轴在这里汇合：trace 上下文直接持久化，任务记录里存 `trace: TelemetryCarrier`（types.ts:648），进程重启后恢复的任务依然留在原来的 trace 里，崩溃不断链。存储侧有共享的 `TelemetryStore` 接口，实现落在 `@earendil-works/chord/telemetry-sqlite`（指标按序列每 10 秒聚合、1 秒批量刷写带保留策略、有界队列溢出丢弃并计数），`/render` 子路径配了 trace 渲染器，轨迹能直接画出来看。产品面上，`pi` 的页脚常驻 token 与缓存进出量、缓存命中率、花费、上下文占用，成本统计把助手回复、工具汇报的用量、摘要开销都算在内——agent 帮你花钱，账要让你看见。
 
@@ -402,9 +477,9 @@ flowchart LR
     P3 -->|"工具交接 handoff"| HO["重置条目先于排队项写入<br/>回合在新上下文继续"]
 ```
 
-工具交接（handoff，一个工具控制声明"接下来换一份新上下文继续跑"）与终止的先后也定了规矩（commit id: 38ff99）：交接的重置条目先于所有排队项写入（`packages/durable/src/harness/generation.ts:730`），排队的写入与被选中的 steering 消息因此落进交接后的新上下文，而不是丢在旧的一份里；回合在新上下文继续跑。请求模型时的思考档位也进了持久记录（commit id: d5b3de）：任务检查点新增可选的 `thinkingLevel` 字段（旧版本的检查点没有它），durable 在发出请求时把这一档记到助手消息上——与 agent-core 循环的行为一致，恢复重跑时能看到"当时要的是哪一档"。
+工具交接（handoff，一个工具控制声明"接下来换一份新上下文继续执行"）与终止的先后也定了规矩（commit id: 38ff99）：交接的重置条目先于所有排队项写入（`packages/durable/src/harness/generation.ts:730`），排队的写入与被选中的 steering 消息因此落进交接后的新上下文，而不是丢在旧的一份里；回合在新上下文继续运行。请求模型时的思考档位也进了持久记录（commit id: d5b3de）：任务检查点新增可选的 `thinkingLevel` 字段（旧版本的检查点没有它），durable 在发出请求时把这一档记到助手消息上——与 agent-core 循环的行为一致，恢复重跑时能看到"当时要的是哪一档"。
 
-durable 给一次运行的"能跑多久、怎么续、什么时候拒"各定了一条规矩。回合上限存在会话上：`agent.maxTurns` 与模型设置一样由子会话与分叉继承（`packages/durable/docs/spec.md:556-599`），一次运行的工具轮次超过它就以 `runFailure` 结束，宿主从 `pi.live.runFailure` 得知原因——带坏工具的运行不会无限转下去。续跑有正式入口：`{ type: "continue" }` 提交（`packages/durable/src/types.ts:573`）让空闲会话不带用户消息、就着现有上下文再跑，回合额度重新计满（`spec.md:381-388`）；它从不排队，运行中再提一个 continue 直接抛 `ConversationBusy`，答案已经给出后再提则无事可答、不发模型请求就结束（示例 `packages/durable/test/examples/33-turn-limit-and-continue.ts`）。
+durable 给一次运行的"能进行多久、怎么续、什么时候拒"各定了一条规矩。回合上限存在会话上：`agent.maxTurns` 与模型设置一样由子会话与分叉继承（`packages/durable/docs/spec.md:556-599`），一次运行的工具轮次超过它就以 `runFailure` 结束，宿主从 `pi.live.runFailure` 得知原因——带坏工具的运行不会无限转下去。续跑有正式入口：`{ type: "continue" }` 提交（`packages/durable/src/types.ts:573`）让空闲会话不带用户消息、就着现有上下文继续运行，回合额度重新计满（`spec.md:381-388`）；它从不排队，运行中再提一个 continue 直接抛 `ConversationBusy`，答案已经给出后再提则无事可答、不发模型请求就结束（示例 `packages/durable/test/examples/33-turn-limit-and-continue.ts`）。
 
 不想让一次输入意外启动运行的宿主，可以给输入标 `whenIdle: "reject"`：会话没有运行时以 `ConversationIdle` 拒绝且不写任何记录（`spec.md:2865`、`:2880`），有运行时 `whenBusy: "steer"` 照常转向。准入也可以放进宿主自己的事务：`Conversation.submit(tx, draft)` 在调用方的提交里完成准入并返回提交 ID（commit id: cc9c52），宿主的校验、业务写入与"这次输入已受理"要么一起持久、要么一起不持久；准入必须发生在该提交第一次写表之前、每个提交至多一次，违者在所有路径上抛 `ReadAfterWrite`，别的会话或包装过的事务一律拒绝。
 
@@ -420,7 +495,7 @@ durable 给一次运行的"能跑多久、怎么续、什么时候拒"各定了�
 
 ## 特色模块
 
-以下几个包相对固定问题是 pi 的特色项，也是它作为一套可复用库最独特的部分。
+以下几个包各自固定解决一个问题，是 pi 的特色项，也是它作为一套可复用库最独特的部分。
 
 ### pi-tui：终端界面与差分渲染
 
@@ -439,15 +514,15 @@ flowchart LR
 
 主题从终端自己的前景/背景/ANSI 调色板推导整套配色（OKLab 亮度、WCAG 2 对比度），启动不等待——界面先以灰度跑起来，颜色应答到了再上色。退出有一道保底：TUI 会给终端打开鼠标上报、焦点事件、括号粘贴、Kitty 键盘协议、备用屏幕这些模式，正常 `stop()` 会逐一关掉；进程没走 `stop()` 就退出（抛了未捕获异常、被 `process.exit` 直接结束）时，注册在进程退出上的回退会同步写出这几项的重置序列（`packages/tui/src/tui.ts`，（commit id: 9df819））——否则用户回到 shell 会发现鼠标滚轮在打乱码、粘贴的文本多了首尾标记字符。
 
-全屏模式的滚动随后也算了账（commit id: b7bb7c）：每个滚轮事件（至多每秒 60 帧）此前从空缓存重建整份转录文档——帧成本与文档长度成正比；现在按视口增量计算，帧成本只与屏幕大小成正比。TUI 绘制期间还有两类输出被治理：包管理器运行 git 与 npm 时输出直接接到终端（`stdio: "inherit"`），`/reload` 之类的安装刷新会把命令输出画到界面上，现在改为捕获（commit id: b513b6）；两处残留的直接写终端（changelog 解析警告）改为静默返回（commit id: ac78a6）。挂起信号随后接回了终端所有权（commit id: e4f50d、3107a58d）：外部 `kill -TSTP` 此前直接挂起 pi 但不恢复终端——回到 shell 后鼠标跟踪与 Kitty 键盘协议还开着，鼠标一动就是乱码；现在外部 SIGTSTP 走与 Ctrl+Z 相同的路径（新的 `TUI.setSuspendSignalHandler()`，TUI 停止时移除监听，之后拥有终端的子进程正常挂起），`fg` 恢复后重画。
+全屏模式的滚动也算了账（commit id: b7bb7c）：每个滚轮事件（至多每秒 60 帧）此前从空缓存重建整份转录文档——帧成本与文档长度成正比；现在按视口增量计算，帧成本只与屏幕大小成正比。TUI 绘制期间还有两类输出被治理：包管理器运行 git 与 npm 时输出直接接到终端（`stdio: "inherit"`），`/reload` 之类的安装刷新会把命令输出画到界面上，现在改为捕获（commit id: b513b6）；两处残留的直接写终端（changelog 解析警告）改为静默返回（commit id: ac78a6）。挂起信号也接回了终端所有权（commit id: e4f50d、3107a58d）：外部 `kill -TSTP` 此前直接挂起 pi 但不恢复终端——回到 shell 后鼠标跟踪与 Kitty 键盘协议还开着，鼠标一动就是乱码；现在外部 SIGTSTP 走与 Ctrl+Z 相同的路径（新的 `TUI.setSuspendSignalHandler()`，TUI 停止时移除监听，之后拥有终端的子进程正常挂起），`fg` 恢复后重画。
 
-停掉 TUI 之后的退出先把 stdout 写完再结束进程（commit id: 7c0588）——还没写完的输出不再丢。选择器的搜索交互修了两处（commit id: 37b74c、5bcf370a）：`/login` 与 `/logout` 的候选搜索选中最佳匹配；搜索过滤之后按方向键移动保持住选中项。Tab 菜单里补全绝对路径时按 Enter 不再误提交（commit id: 9a7cfb）。编辑器历史的去重语义随后改了（commit id: 06a203）：`addToHistory`（`packages/tui/src/components/editor.ts:433`）原先只跳过与最近一条相同的输入，树导航用 `populateHistory` 重放整条分支时每条提示都会重复入栈，并挤掉 100 条上限里的旧记录；现在已存在的提示被移到最前而不是重复插入（等价 zsh 的 `HIST_IGNORE_ALL_DUPS`）——提交过多次的同一条提示只保留一份，位置是最近一次。
+停掉 TUI 之后的退出先把 stdout 写完再结束进程（commit id: 7c0588）——还没写完的输出不再丢。选择器的搜索交互修了两处（commit id: 37b74c、5bcf370a）：`/login` 与 `/logout` 的候选搜索选中最佳匹配；搜索过滤之后按方向键移动保持住选中项。Tab 菜单里补全绝对路径时按 Enter 不再误提交（commit id: 9a7cfb）。编辑器历史的去重语义是：已存在的提示被移到最前而不是重复插入（等价 zsh 的 `HIST_IGNORE_ALL_DUPS`）——提交过多次的同一条提示只保留一份，位置是最近一次（commit id: 06a203）。此前的 `addToHistory`（`packages/tui/src/components/editor.ts:433`）只跳过与最近一条相同的输入，树导航用 `populateHistory` 重放整条分支时每条提示都会重复入栈，并挤掉 100 条上限里的旧记录。
 
 渲染侧补了三处：语法高亮主题加了默认格式器（commit id: 562da7），未被任何语法作用域覆盖的标识符、运算符、标点此前不发出前景色、继承终端默认色，在"深色终端配浅色主题"这类组合下变成浅底浅字，现在普通文本用主题的 `text` 颜色（`packages/coding-agent/src/modes/interactive/theme/theme.ts:891`）；扩展在输入处理之外改写编辑器文本（`ctx.ui.pasteToEditor()`、`ctx.ui.setEditorText()`）后立即请求重绘（commit id: 8c1afa），不再要等下一次按键才可见（`interactive-mode.ts:2855`、`:2859`）；bash 工具在"一行短输出后跟一条超长行"时不再显示为空（commit id: 9e9609）：`truncateTail` 的字节边界条件改为只要尾部剩余字节为正就保留该行尾部，快照在裁剪结果全为空白时退回未裁剪的尾文本，提示文案改用 `startLine`、不再声称显示的是最后一行（`packages/coding-agent/src/core/tools/truncate.ts:206`）。
 
 ### chord：应用组合运行时
 
-chord 解决的问题：一个功能（比如"显示 agent 正在做什么"）要同时活在多个环境（后台工作进程、终端 UI、远程网页），怎么把一个插件拆成几瓣、各瓣跑到各自该在的进程里、还能互相调用同步状态。现在的实现（chord2）是契约、对象、单元、根、插件、热重载，连接方式有内存、IPC（进程间通信）、WebSocket（双向长连接协议）三种链路。核心积木是复制状态：生产方在被跟踪的状态对象上改数据并发布，改动记成基于路径的操作批量发出，调用方收到完整不可变值或增量，更新包在事务回调里——和 durable 的提交是同一条纪律。供应链纪律：打包器"从不安装依赖、从不执行包的生命周期脚本"，外部依赖一律外置，加载时由宿主解析。
+chord 解决的问题：一个功能（比如"显示 agent 正在做什么"）要同时活在多个环境（后台工作进程、终端 UI、远程网页），怎么把一个插件拆成几瓣、各瓣放进各自该在的进程、还能互相调用同步状态。现在的实现（chord2）是契约、对象、单元、根、插件、热重载，连接方式有内存、IPC（进程间通信）、WebSocket（双向长连接协议）三种链路。核心积木是复制状态：生产方在被跟踪的状态对象上改数据并发布，改动记成基于路径的操作批量发出，调用方收到完整不可变值或增量，更新包在事务回调里——和 durable 的提交是同一条纪律。供应链纪律：打包器"从不安装依赖、从不执行包的生命周期脚本"，外部依赖一律外置，加载时由宿主解析。
 
 契约与消息的 schema 走 pi-schema（commit id: be039f）：每个契约只编译一次、数据缓存在 WeakMap 里（`packages/chord/src/contracts/contract.ts:138`），契约描述用 pi-schema 的构建器写成，帮助函数是构建器之上的短别名、保持契约指纹时的形状不变（`packages/chord/src/contracts/schema.ts:1-3`）。切换的硬约束是线上数据不能变：契约指纹（fingerprint，契约 JSON 的哈希）与已存数据逐字节一致，用旧 TypeBox 代码写出的 store 直接能读。两处行为随之改变（`packages/chord/CHANGELOG.md:42`）：补默认值与去掉未知字段此前只对 TypeBox 构建的 schema 生效，现在按形状对任何 JSON Schema 生效；`format` 不再参与校验、只作注解——`str({ format: "email" })` 接受 `"nope"`，要查格式在 handler 里自己查。
 
@@ -455,9 +530,9 @@ chord 解决的问题：一个功能（比如"显示 agent 正在做什么"）�
 
 监听方处理不过来也有安排：`Watch` 的监听器还在忙上一次回调、或尚未启动时，后续帧排队进 `PendingOps`（`packages/chord/src/delta/pending.ts:51`）；积压超过 `MAX_PENDING_OPS`（10,000 条操作，`pending.ts:12`）后，队列里只留一条"用当前值整体替换"（`PendingTake` 的 `replace` 分支，`pending.ts:9`）。监听器空出来时只收到一次调用——最新值加折叠后的操作（溢出过的就是整体替换），此前"积满 100 帧并成一帧"的粗做法被它取代。进程内的 `NativeWatch` 不走这套排队，另收一个可选的 `replace()`；durable 侧的事件流保持顺序，文档、视图与任务图的监视做折叠（commit id: d8d999）。配套两条让"增量"更便宜：`appendText` 给字符串追加一条廉价的追加操作，durable 的部分提交从"重新赋值整条字符串"改为追加（commit id: da412b）；chord 的追加操作持有自己的文本切片，副本不再让整条持续变长的字符串留在内存里（commit id: f715a1）。
 
-一份提交落库之后、各方看到之前，还有一条发布路径要定：谁先看到、谁后看到、观测自己坏了怎么办。这条路径的引入点在提交被存储承认的时刻——当时挂在 `adopt` 上（commit id: 8b0cae）；接口换成多批 `receive` 后（commit id: e5c618），发布由 Session 在回执之后按行序执行，存储还可选地提供自己的作用域让发布的标记与批次一起写入（`packages/durable/src/types.ts:1349-1353`）：遥测事件、durable 自己的观察者（文档监视、会话视图、任务图、调度器、等待）与宿主 `subscribeCommits` 的派发（晚一个微任务）都在这一处发出，赶在提交触发的每个等待与中止之前——监听方因此不会碰上"注册晚了、错过了开头"的问题；被存储拒绝的提交在会话判死之前也先发布，抛错的遥测适配器记为 `host_error` 而不是让提交失败——观测通道自己坏了，不该连累业务提交。
+一份提交落库之后、各方看到之前，还有一条发布路径要定：谁先看到、谁后看到、观测自己坏了怎么办。这条路径的引入点在提交被存储承认的时刻，发布由 Session 在存储回执之后按行序执行，存储还可选地提供自己的作用域让发布的标记与批次一起写入（`packages/durable/src/types.ts:1349-1353`）；路径的形态早期由 `adopt` 回调承担（commit id: 8b0cae），接口换成多批 `receive` 后落位到回执之后（commit id: e5c618）。遥测事件、durable 自己的观察者（文档监视、会话视图、任务图、调度器、等待）与宿主 `subscribeCommits` 的派发（晚一个微任务）都在这一处发出，赶在提交触发的每个等待与中止之前——监听方因此不会碰上"注册晚了、错过了开头"的问题；被存储拒绝的提交在会话判死之前也先发布，抛错的遥测适配器记为 `host_error` 而不是让提交失败——观测通道自己坏了，不该连累业务提交。
 
-变更的形状对应另一问：监听方怎么知道"源没了"？chord 的 watch 监听器改收一个变更对象 `{ value, ops, retired }`（native 版只有 `{ value }`），源的废弃从"监听到此为止"变成变更里的一个标志——关心这件事的监听方照常收到最后一帧，不需要另设通知通道；durable 的文档监视跟随文档的地址，任务文档的监视在其废弃调用之后结束。watch 之下垫了一层同步观察者（`observeDoc` / `observeConversation` / `observeTaskGraph`），上面的监视都建在它们之上。
+变更的形状对应另一问：监听方怎么知道"源没了"？chord 的 watch 监听器收一个变更对象 `{ value, ops, retired }`（native 版只有 `{ value }`），源的废弃从"监听到此为止"变成变更里的一个标志——关心这件事的监听方照常收到最后一帧，不需要另设通知通道；durable 的文档监视跟随文档的地址，任务文档的监视在其废弃调用之后结束。watch 之下垫了一层同步观察者（`observeDoc` / `observeConversation` / `observeTaskGraph`），上面的监视都建在它们之上。
 
 失败本身也是一次变更——这是 watch 词汇的最后一个统一（commit id: 5f312d）：监听器收到的调用带类型标签，正常变更 `{ kind: "value", value, ops, retired }`，失败 `{ kind: "failed", error }`；可恢复的失败不关监听，下一个值照常到达，只有不可恢复的失败才以对应类型的 `WatchEnd` 收尾，被中止的上下文以 `aborted` 结束。durable 一侧的观察者与报告随之共用同一套形状：观察者收 `advance(call, ctx)` 与 `end(end)`，报告带 `report.kind` 与 `report.error`，`subscribeCommits` 更名 `observeCommits`，`session_failed` 更名 `storage_failed`，压缩失败与压缩状态标明各自的触发者，文件监视以 `stop(ctx)` 结束——两套系统一套词汇，监听方不必为"值、失败、结束"各学一种回调形状。存储格式不变（pi.live 版本 2 带迁移）。
 
@@ -467,11 +542,11 @@ chord 的下一代（Chord v2）在同一个包里重造，如今已是包根的
 
 已经建成的切片里，两块最能说明方向。一是 durable 的存储搬到了 v2 的 store 上（切片 6b，（commit id: 14b4c5））：`StoreStorage` 过 durable 的存储一致性套件，store 因此有了属主命名与认领、单一 ID 分配器、三档历史（none / latest / rewindable）与按时间点读取、归档修订与批量应用；持久化任务以"记录加状态"存进属主的 store，重启时作为 durable 任务接续，中止也持久化；`self.follow` 把 durable 的同步观察者当作 Chord 的数据源。二是注册表（切片 8，（commit id: 6eb99a））：`defineRegistry` 发一个共享令牌，每个宿主只有一个提供方（`host.serve(R, { compose, accepts })`），贡献可以来自插件的一瓣（facet）或宿主生命周期对象，按变更批次惰性组装，失败的条目出局、保留上一份好值，旧版本读者经 `accepts[old].value` 映射；`host.root` 给对象之外的代码一个调用作用域，在 settle、中止、关闭时封存。
 
-切片 11 到 13 把 web、终端、主题与应用骨架补齐（commit id: 5bc414、9823079a、072e413b）。web 表面：启动时从应用入口构建 base bundle，按内容哈希命名、永久服务；插件脚本各自注册再合并成一份，`WebScripts`/`TuiScripts` 展示当前集合；`startPage` 自带连接循环；插件可原地重载，新 base bundle 出现时整页重载。React 绑定五个：HostProvider、useHold、useWatch、useRegistry、useRefState。终端表面：`startTerminal` 的启动器支持令牌文件或设备配对登录，应用的终端代码固定跑在一个沙箱子进程里——用管道、空环境、`--permission` 不授予任何东西、无 SQLite、内置白名单、进程冻结；复制、打开、附着都要确认。
+切片 11 到 13 把 web、终端、主题与应用骨架补齐（commit id: 5bc414、9823079a、072e413b）。web 表面：启动时从应用入口构建 base bundle，按内容哈希命名、永久服务；插件脚本各自注册再合并成一份，`WebScripts`/`TuiScripts` 展示当前集合；`startPage` 自带连接循环；插件可原地重载，新 base bundle 出现时整页重载。React 绑定五个：HostProvider、useHold、useWatch、useRegistry、useRefState。终端表面：`startTerminal` 的启动器支持令牌文件或设备配对登录，应用的终端代码固定运行在一个沙箱子进程里——用管道、空环境、`--permission` 不授予任何东西、无 SQLite、内置白名单、进程冻结；复制、打开、附着都要确认。
 
-主题成为注册表：每个属主一份 ThemeChoice，页面上是 CSS 变量、终端里按角色配色，插件构建可带 CSS modules。应用骨架走 `/app` 子路径（`packages/chord/package.json:79-82`）：`startApp` 与 `startWorker` 的固定布局、worker 种类、AppInfo/WorkerInfo；会话凭据三选（哈希令牌、滚动 cookie、bearer 令牌），属主走一次性链接、属主令牌文件或设备配对；文件按宿主分目录、有序分块上传；HTTP 默认拒绝，只有显式声明的公开路由与套接字对外。插件模型配套（`packages/chord/src/node/plugins/plugins.ts:146` 的 `createPlugins`）：插件导入的是应用的带版本 API——未列出的版本、其他种类的模块、混合版本与直接导入 Chord 本体都被拒绝；插件之间按根内相对路径或跨仓按包名（npm 或 git 钉版）引用；必需根、单文件插件、从 git/npm 安装、带替身（stub）件的测试入口各有规矩，作者文档在 plugin-authoring.md。
+主题成为注册表：每个属主一份 ThemeChoice，页面上是 CSS 变量、终端里按角色配色，插件构建可带 CSS modules。应用骨架走 `/app` 子路径（`packages/chord/package.json:79-82`）：`startApp` 与 `startWorker` 的固定布局、worker 种类、AppInfo/WorkerInfo；会话凭据三选（哈希令牌、滚动 cookie、bearer 令牌），属主走一次性链接、属主令牌文件或设备配对；文件按宿主分目录、有序分块上传；HTTP 默认拒绝，只有显式声明的公开路由与套接字对外。插件模型配套（`packages/chord/src/node/plugins/plugins.ts:146` 的 `createPlugins`）：插件导入的是应用的带版本 API——未列出的版本、其他种类的模块、混合版本与直接导入 Chord 本体都被拒绝；插件之间按根内相对路径或跨仓按包名（npm 或 git 固定版本）引用；必需根、单文件插件、从 git/npm 安装、带替身（stub）件的测试入口各有规矩，作者文档在 plugin-authoring.md。
 
-v2 的功能面在切片 11-13 之后继续长。查询上，`self.query(table, q, limit)` 让对象查询自己的表：对象上线前跑一次，之后每个触及该表的提交在 commit 步里再跑、只发布增量结果，插件重载时以最新查询结果替换对象（commit id: 243993）。界面上，应用套件补了消息与语言（i18n）：`defineMessages(命名空间, 目录)` 返回类型化的 `t()`，第一个目录给其余目录定类型——缺键、未知键、参数不对都是类型错误；`Translations` 注册表按贡献者收目录，每个命名空间加语言一份，缺键沿语言链（`pt-BR` 落到 `pt` 这类）向下回退；`LocaleChoice` 在服务端给每个主体记一份语言选择，页面与终端都跟着实时切换（commit id: 3d11c3）。健壮性上：要等对端回应才知道失败的错误改为立刻上报，不让调用方空等（commit id: 5bd014）；worker 链路在设备睡眠或断连后自动恢复（commit id: 9f7d90），macOS 与 BSD 上残留的过期 worker 锁文件在启动时清掉（commit id: 7aed50）；`invalid`/`forbidden` 错误值有了导出，页面状态在插件重载后保留（commit id: 8f9446）。
+v2 的功能面在切片 11-13 之后继续扩展。查询上，`self.query(table, q, limit)` 让对象查询自己的表：对象上线前执行一次，之后每个触及该表的提交在 commit 步里再执行、只发布增量结果，插件重载时以最新查询结果替换对象（commit id: 243993）。界面上，应用套件补了消息与语言（i18n）：`defineMessages(命名空间, 目录)` 返回类型化的 `t()`，第一个目录给其余目录定类型——缺键、未知键、参数不对都是类型错误；`Translations` 注册表按贡献者收目录，每个命名空间加语言一份，缺键沿语言链（`pt-BR` 落到 `pt` 这类）向下回退；`LocaleChoice` 在服务端给每个主体记一份语言选择，页面与终端都跟着实时切换（commit id: 3d11c3）。健壮性上：要等对端回应才知道失败的错误改为立刻上报，不让调用方空等（commit id: 5bd014）；worker 链路在设备睡眠或断连后自动恢复（commit id: 9f7d90），macOS 与 BSD 上残留的过期 worker 锁文件在启动时清掉（commit id: 7aed50）；`invalid`/`forbidden` 错误值有了导出，页面状态在插件重载后保留（commit id: 8f9446）。
 
 仓库顶层多了 `apps/p2`：Pi Mobile on Chord v2，从 pi-private 仓库一次性导入（commit id: 05dc8d）。README 的警告写得很直白：这是原型、很快会删，数据格式与 API 随时变，不要依赖它（commit id: 250115）。p2 是 v2 的第一个真实用户，也反哺了基础件——pi-env 守护进程的管道进程操作就是它带出来的（见"持久化与恢复"一节）。
 
@@ -492,105 +567,91 @@ stateDiagram-v2
 
 另一项决定换了词汇：placement 改为 hostAddress（commit id: 5ec241）——每个 `remote()` 类型都必须声明宿主地址（类型与声明两级报错），"在这里"由地址单独决定，没有地址的宿主拒绝服务远端类型，hold 在线路上始终携带地址。
 
-排期中的切片 7b（重载搬进内核）与 7c（Node 侧插件组件）已建成（commit id: 4b535d、a14cdf90），"重载不重启"从内核规则到磁盘目录打通了。7b 的 `host.reload(facets, ctx, { failed })` 走固定的四段：先 staging（预演）——每个插件的新代码在"只记录不激活"的模式上各执行一遍，把要新建的对象、要改的规则记进各自的暂存表，不碰任何真实资源（`packages/chord/src/next/host/staging.ts`）；某个插件的新代码失败，保留它的旧代码、把依赖它的变更插件一并回退，重新预演直到收敛——这就是"全有或全无"的来由。预演通过后一次批量提交生效（`host.ts:611-634`），再逐个对象定去向：没在运行的重试创建、运行中但涉及操作系统资源或存储迁移的重启、其余原地换上新实例（`object.ts:717-722`），最后汇报结果。重载彼此串行；提交之后的取消不会回滚提交，错误里带 `committed` 标记说明哪些已生效（`host.ts:814-822`）。这一刀同时删掉了 member-source 与 keyed-members 两层旧间接层（约 489 行），引用直通对象实例成为唯一间接层。
+排期中的切片 7b（重载搬进内核）与 7c（Node 侧插件组件）已建成（commit id: 4b535d、a14cdf90），"重载不重启"从内核规则到磁盘目录打通了。7b 的 `host.reload(facets, ctx, { failed })` 走固定的四段：先 staging（预演）——每个插件的新代码在"只记录不激活"的模式上各执行一遍，把要新建的对象、要改的规则记进各自的暂存表，不碰任何真实资源（`packages/chord/src/next/host/staging.ts`）；某个插件的新代码失败，保留它的旧代码、把依赖它的变更插件一并回退，重新预演直到收敛——这就是"全有或全无"的来由。预演通过后一次批量提交生效（`host.ts:611-634`），再逐个对象定去向：没在运行的重试创建、运行中但涉及操作系统资源或存储迁移的重启、其余原地换上新实例（`object.ts:717-722`），最后汇报结果。重载彼此串行；提交之后的取消不会回滚提交，错误里带 `committed` 标记说明哪些已生效（`host.ts:814-822`）。这次重写同时删掉了 member-source 与 keyed-members 两层旧间接层（约 489 行），引用直通对象实例成为唯一间接层。
 
 7c 解决的是"插件从哪来"：Node 侧新增插件组件（`packages/chord/src/next-node/plugins/`），目录里每个含 `package.json` 的子目录是一个插件——`name` 即插件名，`dependencies` 打进 bundle，`peerDependencies` 视为宿主已有、不重复打进，`"chord": { "external": [...] }` 指定保持外置、加载时由宿主解析的包（`discover.ts:103-123`）。`plugins.load` 逐个构建并求值，失败的单个插件进 `failed` 列表、不阻塞其余插件；`plugins.reload` 对内容未变的插件复用原对象（内核只做纯替换），构建失败的插件以旧代码传入并上报失败，让内核的收敛规则看得见（`plugins.ts:230-268`）。配套的文件监视只标记不执行：插件代码待重建、依赖待安装、插件集合有变、宿主基础代码待重启，四类标记各带代数，防止上一轮监视的清理误伤新一轮变更（`watcher.ts:17-22`）。
 
 切片 10 已建成（2026-10-31，（commit id: 8959ad），规格 `packages/chord/docs/slice-10.md` 状态行明记 built），给 v2 加上了 HTTP 与 workers 两个 Node 侧组件。HTTP 核心回答的问题是"应用的 HTTP 接口能不能不绑死在某家服务器框架上"：`createHttp` 产出的组件只暴露一个 Web 标准的 fetch handler——Web `Request` 进、Web `Response` 出（`packages/chord/src/node/http/http.ts:90-96`），组件从不向调用方抛异常，一切失败都变成对应的错误应答；任何运行时的服务器都能挂它（README 给的形态是 `hono.all("/*", (c) => http.fetch(c.req.raw))`）。
 
-Chord 自带的 Node listener 是"简单路"：它是 `chord.http` 的宿主生命期原生对象，load 发布之后才开端口，重载永不关它。安全基线在任何插件代码运行之前生效——来源判定、对外来请求的 Fetch Metadata 检查、每个应答的默认安全头、每个响应一个新的 CSP script nonce；带转发头的请求只有经插件贡献的 relay 验证过才放行。origin 的来源也随之收紧：它只在 parent 与 route 链路上被读，child 链路（标签页、TUI）上带 origin 的消息是协议错误、直接关闭链路（`packages/chord/src/remote/host-link.ts:163-165`）——这是安全审计修出来的洞：此前每条链路都接受 origin，一个标签页能凭空造出 origins，每个 origin 各有自己的调用窗口与记录（`packages/chord/docs/decisions.md:2011-2018`）。
+Chord 自带的 Node listener 是"简单路"：它是 `chord.http` 的宿主生命期原生对象，load 发布之后才开端口，重载永不关它。安全基线在任何插件代码运行之前生效——来源判定、对外来请求的 Fetch Metadata 检查、每个应答的默认安全头、每个响应一个新的 CSP script nonce；带转发头的请求只有经插件贡献的 relay 验证过才放行。origin 的来源也收紧了：它只在 parent 与 route 链路上被读，child 链路（标签页、TUI）上带 origin 的消息是协议错误、直接关闭链路（`packages/chord/src/remote/host-link.ts:163-165`）——这是安全审计修出来的洞：此前每条链路都接受 origin，一个标签页能凭空造出 origins，每个 origin 各有自己的调用窗口与记录（`packages/chord/docs/decisions.md:2011-2018`）。
 
-workers 组件让插件代码跑进独立子进程，公开状态与私有诊断分两层：`workers.state` 里失败只带脱敏后的错误或固定消息（启动失败 `"worker failed to start"`、崩溃 `"worker exited (SIGSEGV)"`），state 里没有 stderr（`packages/chord/src/node/workers/workers.ts:44-50`、`:190-192`）；完整错误与 stderr 尾部只进服务端私有的 `worker_failed` 事件——此前的 `state.stderrTail` 会把子进程里的秘密泄漏给 guest（`decisions.md:2019-2024`）。
+workers 组件让插件代码运行进独立子进程，公开状态与私有诊断分两层：`workers.state` 里失败只带脱敏后的错误或固定消息（启动失败 `"worker failed to start"`、崩溃 `"worker exited (SIGSEGV)"`），state 里没有 stderr（`packages/chord/src/node/workers/workers.ts:44-50`、`:190-192`）；完整错误与 stderr 尾部只进服务端私有的 `worker_failed` 事件——此前的 `state.stderrTail` 会把子进程里的秘密泄漏给 guest（`decisions.md:2019-2024`）。
 
-worker 不自动重启：崩溃或启动失败都停在 failed，等持有者调 `retry` 或下一轮 rollout 再起。一条路由比裸 Node handler 约贵 20 微秒（预热后 12-13），拆账后约 5 微秒落在组件之外（Node 自身的事件循环调度）；拥有者评审后接受了这笔开销，换的是同一路由将来能搬到 hono、Express、Bun 与 Durable Objects（`decisions.md:2087-2091`）。worker 的代码基线也定了规则（commit id: 5ff8c0）：`createWorkers` 把 worker 入口用 esbuild 打包一次（Node 内置模块与已安装的包保持外置），每个 worker 从这份快照 fork——服务器运行期间对应用源码的修改，worker 只经重启才见到；打包器的输入清单被当作基线代码监视，应用据此决定开发时的重启时机。
+worker 不自动重启：崩溃或启动失败都停在 failed，等持有者调 `retry` 或下一轮 rollout 再启动。一条路由比裸 Node handler 约贵 20 微秒（预热后 12-13），拆账后约 5 微秒落在组件之外（Node 自身的事件循环调度）；拥有者评审后接受了这笔开销，换的是同一路由将来能搬到 hono、Express、Bun 与 Durable Objects（`decisions.md:2087-2091`）。worker 的代码基线也定了规则（commit id: 5ff8c0）：`createWorkers` 把 worker 入口用 esbuild 打包一次（Node 内置模块与已安装的包保持外置），每个 worker 从这份快照 fork——服务器运行期间对应用源码的修改，worker 只经重启才见到；打包器的输入清单被当作基线代码监视，应用据此决定开发时的重启时机。
 
-打包随后细化（commit id: 7ac1a9）：esbuild 打开 `splitting`，在每个可跟随的动态 `import()` 处切 chunk——入口与静态 chunk 每次 fork 都加载，被懒 import 的模块只在真正 import 时才加载；新增子入口 `@earendil-works/chord/workers/child` 导出 worker 侧入口，worker 进程从此不必加载 esbuild 本身。ai 包配套给出 `registerLazyOAuthFlows` 与 `registerLazyBedrockProvider`（commit id: da95cd）：把 OAuth 流程与 Bedrock 加载器用字面量动态 import 注册，打包器才能跟进去把它们切成懒 chunk——此前经变量说明符 import，打包器跟不进。
+打包再细化一步（commit id: 7ac1a9）：esbuild 打开 `splitting`，在每个可跟随的动态 `import()` 处切 chunk——入口与静态 chunk 每次 fork 都加载，被懒 import 的模块只在真正 import 时才加载；新增子入口 `@earendil-works/chord/workers/child` 导出 worker 侧入口，worker 进程从此不必加载 esbuild 本身。ai 包配套给出 `registerLazyOAuthFlows` 与 `registerLazyBedrockProvider`（commit id: da95cd）：把 OAuth 流程与 Bedrock 加载器用字面量动态 import 注册，打包器才能跟进去把它们切成懒 chunk——此前经变量说明符 import，打包器跟不进。
 
-重载的语义有一条核心取舍：旧工作不随重载中断（commit id: a5d209，决定记录在 `packages/chord/docs/decisions.md`）。reload 重启变更插件的所有活对象（documents 与 tables 保留）；提交点正在运行的调用及其引发的整条 ctx 调用链（跨 host 的旧工作在信任链路上用 `call.old` 标记）留在旧 attempt 上继续跑，旧 attempt 排空后按 `reloadDrainTimeout`（默认 5 秒，`packages/chord/src/host/host.ts:594`）封存，然后才运行新工厂；新调用在 gate 等待，同 host 上使用这些对象的调用方在排空期看到的仍是旧对象。旧工作若等待"自己排空赖以结束的对象"就构成 reload cycle（重载环），立即以 `unavailable/reload_cycle` 失败并报出链路（`packages/chord/src/host/reload-cycle.ts:9-27`）；调用链的计数与判定在 `packages/chord/src/host/old-work.ts:24-56`，本 host 没有旧工作时这个检查零开销。
+重载的语义有一条核心取舍：旧工作不随重载中断（commit id: a5d209，决定记录在 `packages/chord/docs/decisions.md`）。reload 重启变更插件的所有活对象（documents 与 tables 保留）；提交点正在运行的调用及其引发的整条 ctx 调用链（跨 host 的旧工作在信任链路上用 `call.old` 标记）留在旧 attempt 上继续执行，旧 attempt 排空后按 `reloadDrainTimeout`（默认 5 秒，`packages/chord/src/host/host.ts:594`）封存，然后才运行新工厂；新调用在 gate 等待，同 host 上使用这些对象的调用方在排空期看到的仍是旧对象。旧工作若等待"自己排空赖以结束的对象"就构成 reload cycle（重载环），立即以 `unavailable/reload_cycle` 失败并报出链路（`packages/chord/src/host/reload-cycle.ts:9-27`）；调用链的计数与判定在 `packages/chord/src/host/old-work.ts:24-56`，本 host 没有旧工作时这个检查零开销。
 
-重载体系随后补上了三个此前会打扰用户的边角（commit id: c32730）。其一是页面样式表与插件代码的配对：此前更新时新样式表先激活、插件代码后换，中间的错配会让页面闪一下旧样式。现在客户端的 `PageStyles`（`packages/chord/src/web/styles.ts:15`）把样式表更新拆成 prepare 与 settle 两步——prepare 在 reload 之前以非激活状态预载新样式表（链接带 `media="not all"`，`styles.ts:168`），最多等 10 秒（`styles.ts:127`）；settle 只在插件的新代码被采纳时才激活对应样式表，旧样式表等页面画完一帧才移除（`styles.ts:232-234`）。
+重载体系补上了三个此前会打扰用户的边角（commit id: c32730）。其一是页面样式表与插件代码的配对：此前更新时新样式表先激活、插件代码后换，中间的错配会让页面闪一下旧样式。现在客户端的 `PageStyles`（`packages/chord/src/web/styles.ts:15`）把样式表更新拆成 prepare 与 settle 两步——prepare 在 reload 之前以非激活状态预载新样式表（链接带 `media="not all"`，`styles.ts:168`），最多等 10 秒（`styles.ts:127`）；settle 只在插件的新代码被采纳时才激活对应样式表，旧样式表等页面画完一帧才移除（`styles.ts:232-234`）。加载失败（网络错误或超时）以新的 `stylesheet_failed` 错误类型上报（`packages/chord/src/surfaces/client.ts:30-36`），下次更新自动重试。服务端配套两处：页面引导脚本挪到样式表之前，负责记录每个 CSS 的加载结果（`packages/chord/src/node/surfaces/web.ts:131-139`、`:142-148`）；插件 CSS 文件名改带内容哈希，只改样式不再牵动脚本的 digest（`packages/chord/src/node/surfaces/published.ts:148-150`）。
 
-加载失败（网络错误或超时）以新的 `stylesheet_failed` 错误类型上报（`packages/chord/src/surfaces/client.ts:30-36`），下次更新自动重试。服务端配套两处：页面引导脚本挪到样式表之前，负责记录每个 CSS 的加载结果（`packages/chord/src/node/surfaces/web.ts:131-139`、`:142-148`）；插件 CSS 文件名改带内容哈希，只改样式不再牵动脚本的 digest（`packages/chord/src/node/surfaces/published.ts:148-150`）。其二是 base bundle（插件宿主的公共代码包）此前按本进程的构建条件打包，服务器与客户端可能各自构建、加载到不同的包文件；
-
-现在 `buildBase` 接受 conditions 参数（`packages/chord/src/node/surfaces/bundle.ts:36-44`），默认从 `execArgv` 与 `NODE_OPTIONS` 里提取 `--conditions`/`-C` 标志（`bundle.ts:93-104`），两侧读到同一份产物。其三是"要不要重启"的判定从闩锁改成按内容比较：此前一旦检测到宿主基础代码变过就立起重启标记，改动又改回也仍然要求重启；现在每次构建 base 记录它读过的每个文件的 SHA-256（`packages/chord/src/node/plugins/base-inputs.ts:13-18`），重启标记为真当且仅当某个被记录的文件与磁盘字节不同、丢失，或 base 目录里新增了源文件（`packages/chord/src/node/plugins/watcher.ts:134`、`:322-333`）；
-
-服务器自身入口也在启动时做一次静态导入图扫描并注册进监视（`watcher.ts:267-278`）。
+其二是 base bundle（插件宿主的公共代码包）的构建条件：此前按本进程的构建条件打包，服务器与客户端可能各自构建、加载到不同的包文件。现在 `buildBase` 接受 conditions 参数（`packages/chord/src/node/surfaces/bundle.ts:36-44`），默认从 `execArgv` 与 `NODE_OPTIONS` 里提取 `--conditions`/`-C` 标志（`bundle.ts:93-104`），两侧读到同一份产物。其三是"要不要重启"的判定从闩锁改成按内容比较：此前一旦检测到宿主基础代码变过就立起重启标记，改动又改回也仍然要求重启；现在每次构建 base 记录它读过的每个文件的 SHA-256（`packages/chord/src/node/plugins/base-inputs.ts:13-18`），重启标记为真当且仅当某个被记录的文件与磁盘字节不同、丢失，或 base 目录里新增了源文件（`packages/chord/src/node/plugins/watcher.ts:134`、`:322-333`）；服务器自身入口也在启动时做一次静态导入图扫描并注册进监视（`watcher.ts:267-278`）。
 
 app kit 的属主（owner）也从硬编码的固定身份改成应用自选（commit id: de229e）。`startServer` 的 `principal` 选项现在是 `{ server, worker?, owner }`（`packages/chord/src/node/app/app.ts:138`）——owner 是应用从自己的 principal 类型里任选的一个值，必须是严格 JSON 且不得等于 server principal，启动时 `checkOwner` 拒绝违规配置（`app.ts:400-412`）。owner link、owner token 文件、设备配对、邀请全部改为对 `principal.owner` 签发会话；"两个 principal 是否相同"统一走 `samePrincipal`（`packages/chord/src/data/principal.ts:59-66`，canonical JSON 逐键比较，每个 principal 对象只计算一次）；owner token 文件对应的会话在 owner 变更后被撤销（`packages/chord/src/node/app/owner.ts:99-120`）。
 
 此前的 `OWNER` 导出删除——属主是谁，从"kit 说了算"变成"应用说了算"。这一层属于 chord 应用套件的会话签发，与 coding-agent CLI 的 `pi auth`（模型提供方凭据）分属两个不同的层。
 
-app kit 的服务器启动也不再让构建挡在端口前面（commit id: 284e63）。此前 `startServer` 要等 web 与 TUI 的 base bundle、每个 worker 类型的入口代码全部构建完才开始监听，一次冷启动先付几百毫秒的构建时间；现在完成插件加载与 owner token 准备、端口开始监听就返回，构建挪到之后并行进行（`packages/chord/src/node/app/app.ts:394-402`）。代价由一套等待机制偿还：新引入的 `SurfaceBuild` 保证每份构建只跑一次、所有等待者共享同一次结果（`packages/chord/src/node/surfaces/surface-build.ts:39-136`），页面路由、`/base` 哈希、TUI 启动与 worker 的 `#start` 都排在它后面，构建失败一律回 503、该类型的 worker start 从此失败；构建完成前脚本集合显示空集 `UNBUILT`（`surface-build.ts:36`）。
+app kit 的服务器启动不让构建挡在端口前面（commit id: 284e63）。此前 `startServer` 要等 web 与 TUI 的 base bundle、每个 worker 类型的入口代码全部构建完才开始监听，一次冷启动先付几百毫秒的构建时间；现在完成插件加载与 owner token 准备、端口开始监听就返回，构建挪到之后并行进行（`packages/chord/src/node/app/app.ts:394-402`）。代价由一套等待机制偿还：新引入的 `SurfaceBuild` 保证每份构建只执行一次、所有等待者共享同一次结果（`packages/chord/src/node/surfaces/surface-build.ts:39-136`），页面路由、`/base` 哈希、TUI 启动与 worker 的 `#start` 都排在它后面，构建失败一律回 503、该类型的 worker start 从此失败；构建完成前脚本集合显示空集 `UNBUILT`（`surface-build.ts:36`）。
 
 base 构建失败也不再拖垮服务器——`AppError` 新增 `base_build` 类别、带出错的构建名（`app.ts:116`），服务器照常运行。公开 API 随之时序改写：`createWorkers`、`webSurface`、`tuiSurface` 改为同步返回，`workers.inputs` 与 `surface.base`/`surface.inputs` 改为 `build()`/`built` 方法，数据目录多出 `cache/workers/<类型>/` 与 `cache/node/` 两层。
 
-重启标记的扫描也跟着挪（接在上一版"按内容 SHA-256 比较"之后）：`watchBaseCode` 等 `buildBases` 完成后才扫服务器自身代码，不和首批请求抢磁盘；`app.baseWatched` 落定之前，`plugins.state.base` 为 false 可能只是"还没比较到"。扫描本身补了一个按时间戳锁存的例外（`app.ts:498-513` 的 `editedSinceStart`）：被扫描文件的修改或元数据变更时间落在"服务器启动之后、当前时刻加 5 秒时钟偏差"区间内的，一律记成占位哈希 `EDITED_SINCE_START`（`app.ts:484`），此后 base 持续报需要重启——哪怕文件字节后来恢复了原样。
+重启标记的扫描与构建的先后也有安排：`watchBaseCode` 等 `buildBases` 完成后才扫服务器自身代码，不和首批请求抢磁盘；`app.baseWatched` 落定之前，`plugins.state.base` 为 false 可能只是"还没比较到"。扫描本身补了一个按时间戳锁存的例外（`app.ts:498-513` 的 `editedSinceStart`）：被扫描文件的修改或元数据变更时间落在"服务器启动之后、当前时刻加 5 秒时钟偏差"区间内的，一律记成占位哈希 `EDITED_SINCE_START`（`app.ts:484`），此后 base 持续报需要重启——哪怕文件字节后来恢复了原样。理由是 Node 加载模块与扫描读取之间有时间窗，进程实际加载过的字节已无法确认；时间戳落在未来超过 5 秒的按时钟偏差忽略。这个例外只作用于服务器自身代码，base bundle 的 inputs 与应用声明的 base 选项文件仍纯按内容比较。worker base 的写入时机也定了：构建只留内存，首次 fork 需要文件时才写入 `cache/workers/<类型>/`（先清空、目录 0700、文件 0600，`packages/chord/src/node/workers/base.ts:252-262`），close 等所有子进程退出后才删（`packages/chord/src/node/workers/workers.ts:376-378`）；fork 出的环境注入 `NODE_COMPILE_CACHE=<dataDir>/cache/node`（`workers.ts:289`），路径跨启动不变，编译缓存因此能命中。
 
-理由是 Node 加载模块与扫描读取之间有时间窗，进程实际加载过的字节已无法确认；时间戳落在未来超过 5 秒的按时钟偏差忽略。这个例外只作用于服务器自身代码，base bundle 的 inputs 与应用声明的 base 选项文件仍纯按内容比较。worker base 的写入时机也定了：构建只留内存，首次 fork 需要文件时才写入 `cache/workers/<类型>/`（先清空、目录 0700、文件 0600，`packages/chord/src/node/workers/base.ts:252-262`），close 等所有子进程退出后才删（`packages/chord/src/node/workers/workers.ts:376-378`）；fork 出的环境注入 `NODE_COMPILE_CACHE=<dataDir>/cache/node`（`workers.ts:289`），路径跨启动不变，编译缓存因此能命中。
-
-启动开销的实测数字（最小服务器 `startServer` 约 30 毫秒、首个 worker 请求约 320 毫秒、编译缓存热时服务器自身模块加载约 110 毫秒）记录在 `packages/chord/src/node/app/README.md` 的 Startup cost 一节。worker base 的源映射随后也省了下来（commit id: 602b8d）：Node 此前带 `--enable-source-maps` fork worker，把第一个错误的位置打印成文本时就要解析整份内联 map——p2 的会话 worker 这份 map 约 100 万个位置、占 50 MiB 堆且终身持有——而且 Chord 在求值时就解析每个 facet 的 map。
-
-现在 fork 不带该 flag（应用想要可以自己传），base 的 map 从内联改为链接文件（`packages/chord/src/node/workers/base.ts:81` 的 `sourcemap: "linked"`），facet 的 map 推迟到 `mapStack` 第一次把错误位置翻译回源码位置时才解析（`workers.ts:512-516` 的注释）——p2 手机上的会话 worker RSS 从 216 降到 140 MiB、堆从 97 降到 36 MiB。
+启动开销的实测数字（最小服务器 `startServer` 约 30 毫秒、首个 worker 请求约 320 毫秒、编译缓存热时服务器自身模块加载约 110 毫秒）记录在 `packages/chord/src/node/app/README.md` 的 Startup cost 一节。worker base 的源映射也省了下来（commit id: 602b8d）：Node 此前带 `--enable-source-maps` fork worker，把第一个错误的位置打印成文本时就要解析整份内联 map——p2 的会话 worker 这份 map 约 100 万个位置、占 50 MiB 堆且终身持有——而且 Chord 在求值时就解析每个 facet 的 map。现在 fork 不带该 flag（应用想要可以自己传），base 的 map 从内联改为链接文件（`packages/chord/src/node/workers/base.ts:81` 的 `sourcemap: "linked"`），facet 的 map 推迟到 `mapStack` 第一次把错误位置翻译回源码位置时才解析（`workers.ts:512-516` 的注释）——p2 手机上的会话 worker RSS 从 216 降到 140 MiB、堆从 97 降到 36 MiB。
 
 chord 还新增一个实验性的会话同步子包 `@earendil-works/chord/sync`（commit id: e5f3b4）：设备从 Chord store 的 outbox 读出会话提交上传到远端，另一台设备拉取后用 `applyBatch` 应用；两台设备续写同一会话时，后上传的一方 fork 出新会话——本地副本改名，分叉点之后的提交成为新历史。批量上传与应用各有字节上限（8 MB 与 4 MB，`packages/chord/src/sync/client.ts:36-38`），远端与同步状态都是接口，仓库自带目录版实现；存储层不动——outbox 本身已持久化每次提交。配套的调用语义也定了（commit id: d7a988，决定名 "a call's answer follows its state"）：provider 在发送或转发一个调用的结果之前，先把该 origin 的等待状态发出去——窗口满也发——对端页面因此先把"应答前本 host 已提交的变更"应用上，再收到应答；应答与等待状态合计不超过本侧已发出、尚未应答的请求窗口（`packages/chord/src/remote/provider.ts:256-266`）。
 
 TUI 侧的 `TuiScope.optimistic` 让调用挂起期间的读值走乐观值（`packages/chord/src/tui/scope.ts:87-92`）。
 
-同步契约随后堵了三个缺口。备份关闭再打开后此前会永久失败（commit id: f472ef）：备份关闭时 store 的 outbox 被丢掉，再打开时 outbox 从 store 头部开始、达不到远端已有的头部，上传每次都以 `OutboxUnavailableError` 失败并被无限重试。修法是把"outbox 达不到远端共享位置"统一当作需要上传完整归档槽的信号：`uploadSession` 的条件从"远端还没有任何槽"扩大为 `outbox.floor > synced`（`packages/chord/src/sync/client.ts:153`），此时上传 `export()` 的完整快照并标记 `archive`；恢复侧从链上最新的归档槽开始（`remote.ts:155-181`），落在归档槽之后的本地副本以 `HistoryUnavailableError` 拒绝并从空库重建。
+同步契约堵了三个缺口。备份关闭再打开后此前会永久失败（commit id: f472ef）：备份关闭时 store 的 outbox 被丢掉，再打开时 outbox 从 store 头部开始、达不到远端已有的头部，上传每次都以 `OutboxUnavailableError` 失败并被无限重试。修法是把"outbox 达不到远端共享位置"统一当作需要上传完整归档槽的信号：`uploadSession` 的条件从"远端还没有任何槽"扩大为 `outbox.floor > synced`（`packages/chord/src/sync/client.ts:153`），此时上传 `export()` 的完整快照并标记 `archive`；恢复侧从链上最新的归档槽开始（`remote.ts:155-181`），落在归档槽之后的本地副本以 `HistoryUnavailableError` 拒绝并从空库重建。
 
 选择完整复制而不是差量的理由写在提交说明里：store 不记录行级序号与删除标记，关闭期间哪些行改了、哪些删了无从得知，差量需要先下载备份做对比。远端同步体没关闭也修了（commit id: 434dc5）：`pullSession` 读到一个远端体后可能在使用前抛错，而 `FileSystemSyncRemote` 返回的是基于已打开文件的异步生成器，生成器从未启动时即使调用 `return()` 也不执行 `finally`，文件句柄留给垃圾回收——Node 22 上产生 `DEP0137` 警告，Node 26 上变成未捕获的 `ERR_INVALID_STATE` 并结束进程；现在所有读到的体都经 `readBody`（`client.ts:401`）在 `finally` 里对迭代器调用 `return()`，`FileSystemSyncRemote` 的体在读完、读失败或被 `return()` 时关闭文件。
 
 接口契约因此明确：一个体可能持有文件或连接，直到读完或被 `return()`。同步协议版本也引入了（commit id: 122db8）：Chord 导出 `SYNC_PROTOCOL`（同步规则版本，与表示编码的 `LOG_VERSION` 分开），p2 的 Radius 适配器在每个请求上带 `pi-sync-protocol` 头（`apps/p2/plugins/backup/radius-remote.ts:20`、`:144`）。动机是会话交接：同一会话换到另一个服务端后同步规则可能变，而 Radius 只能从请求体看出编码版本、看不出写入方遵循哪套规则，旧服务端醒来后会按旧规则继续写；客户端把 409 `protocol_too_old` 当作终止错误（`:196`），上传停止并提示升级，不再无限重试。
 
-存储模型随后回答了一个更根本的问题：会话数据归谁（commit id: 8a5da3）。答案是宿主——documents 与 table rows 可以声明属于一个 host kind（`packages/chord/src/contracts/host-kind.ts:19` 的 `HostKind`），`defineState` 按 host kind 键控，表可以有 `host(kind)` 列（`packages/chord/src/store/host-column.ts:16`），契约成员多了 `keyed(schema, kind)` 形态（`packages/chord/src/contracts/declare.ts:106`）。
+存储模型回答了一个更根本的问题：会话数据归谁（commit id: 8a5da3）。答案是宿主——documents 与 table rows 可以声明属于一个 host kind（`packages/chord/src/contracts/host-kind.ts:19` 的 `HostKind`），`defineState` 按 host kind 键控，表可以有 `host(kind)` 列（`packages/chord/src/store/host-column.ts:16`），契约成员多了 `keyed(schema, kind)` 形态（`packages/chord/src/contracts/declare.ts:106`）。
 
 store 的 schema 升到第 3 版、给 host 列建索引；单个地址的数据可以整体导出、导入（拒绝、替换、拷贝三种模式，旧版表经属主的历史迁移）与删除，删除与还活着的属主在同一批次里协调（`packages/chord/src/store/host-data.ts:65` 的导出、`packages/chord/src/host/host-data.ts:185` 的删除）；kit 的 exportData/importData/deleteData 带上服务端的部分，归档格式升到第 2 版（`packages/chord/src/node/app/archive.ts:20` 的 `ARCHIVE_FORMAT`）。
 
-规格与例子在 `packages/chord/docs/host-keyed/spec.md`（示例 66 走全流程）。对应的决定是"会话数据放在服务器上"：p3 的设计文档先把它定下来（commit id: bd1707），chord 在实现里兑现——设备上跑的应用不再各自存一份会话，数据跟着宿主走。终端沙箱的临时目录也先解析再授权（commit id: 3b921e）：`mkdtemp` 建出的路径若祖先带符号链接，Node 解析入口后按真实路径读文件，原有的文件授权就不够宽——现在先用 `realpath` 把临时目录解析成真实路径再写授权（`packages/chord/src/node/tui/sandbox.ts:160-161`）。
+规格与例子在 `packages/chord/docs/host-keyed/spec.md`（示例 66 走全流程）。对应的决定是"会话数据放在服务器上"：p3 的设计文档先把它定下来（commit id: bd1707），chord 在实现里兑现——设备上运行的应用不再各自存一份会话，数据跟着宿主走。终端沙箱的临时目录也先解析再授权（commit id: 3b921e）：`mkdtemp` 建出的路径若祖先带符号链接，Node 解析入口后按真实路径读文件，原有的文件授权就不够宽——现在先用 `realpath` 把临时目录解析成真实路径再写授权（`packages/chord/src/node/tui/sandbox.ts:160-161`）。
 
-查询与准入是随后建成的切片 14（commit id: 92e1db、8270d9af）。查询一侧，store 的契约给命名查询留了位置：对象用 `self.liveQuery` / `self.count` / `self.list` 读一份声明在契约里的查询——列表能继续加载更多而不重发已有行、行重排时保持无缺口；列集合（`defineColumns` 与 `exposes`）让别的插件的查询用 `exists` / `existsNode` 过滤、按一行连接，条件以校验过的数据传入。store 按查询用到的表索引每一次 live 读，提交时跳过影响不到的查询，`self.query` 也重建在同一机制上（`packages/chord/src/host/attempt.ts:588`、契约侧注释 `packages/chord/src/contracts/contract.ts:108`）。
+查询与准入对应已建成的切片 14（commit id: 92e1db、8270d9af）。查询一侧，store 的契约给命名查询留了位置：对象用 `self.liveQuery` / `self.count` / `self.list` 读一份声明在契约里的查询——列表能继续加载更多而不重发已有行、行重排时保持无缺口；列集合（`defineColumns` 与 `exposes`）让别的插件的查询用 `exists` / `existsNode` 过滤、按一行连接，条件以校验过的数据传入。store 按查询用到的表索引每一次 live 读，提交时跳过影响不到的查询，`self.query` 也重建在同一机制上（`packages/chord/src/host/attempt.ts:588`、契约侧注释 `packages/chord/src/contracts/contract.ts:108`）。
 
 准入一侧，远端类型可以声明 admission：同步工厂运行前先读调用方的数据、交给它一个契约声明了 schema 的类型化值，对象跟随决定变化——值没变不动、新值重绑、拒绝则封存并丢弃值；路由按主体与地址各做一次准入，被拒的调用方根本不会启动 worker，被拒绝斩断的调用以 forbidden/revoked 应答（`packages/chord/src/host/admission.ts:46`、`packages/chord/src/host/route-admission.ts`）。`deleteHostData(address, ctx, { plugin })` 只删一个插件在某个地址下的行——会话搬去另一个应用时用。
 
 命名也理了一次（commit id: ff7414）：应用套件的登录会话改名 sign-ins——"session"这个词在 p2 与 p3 里已被 agent 会话占用，套件里的 session 实际是"一个浏览器或设备以某个用户身份的登录"（cookie 或令牌、过期时间、撤销），契约改名 `chord.app.sign-ins`、cookie 名改 `chord-sign-in`，一次登录与一个 agent 会话从词面上分开。
 
-p2 把服务端还需要的会话数据继续搬进 store（commit id: cc96b4、2e74510d）：会话目录（标题、位置、模型与档位、置顶、归档、`/tree` 分支）此前住在 Chord 之外的独立 SQLite 文件里，会话的导出、导入、删除都带不上它，备份 store 也会丢掉会话清单；现在按 host 键控行的形式进服务端 store，subagent 清单与共享两张表随后跟进——为整实例备份（outbox 同步到 Radius）做准备。p2 还新增了服务端 artifact（commit id: 6f1a96）：HTML 与 Markdown 工件按会话存进服务端文档，导出、导入、删除与克隆、分叉都随身携带，模型经 `artifact` 命名空间下的一组 code-mode 工具读写，HTML 页面跑在带沙箱的 iframe 里。
+p2 把服务端还需要的会话数据搬进 store（commit id: cc96b4、2e74510d）：会话目录（标题、位置、模型与档位、置顶、归档、`/tree` 分支）此前住在 Chord 之外的独立 SQLite 文件里，会话的导出、导入、删除都带不上它，备份 store 也会丢掉会话清单；现在按 host 键控行的形式进服务端 store，subagent 清单与共享两张表也一并进 store——为整实例备份（outbox 同步到 Radius）做准备。p2 还新增了服务端 artifact（commit id: 6f1a96）：HTML 与 Markdown 工件按会话存进服务端文档，导出、导入、删除与克隆、分叉都随身携带，模型经 `artifact` 命名空间下的一组 code-mode 工具读写，HTML 页面运行在带沙箱的 iframe 里。
 
-p2 的会话组织随后从平铺列表换成了属主定义的项目（commit id: 5a14e6）：项目是属主手动划分的会话分组，每个项目带一个默认位置，存在服务端 store 的两张表里（项目按位置排序、会话成员关系各一张），旧的项目 JSON 文件与更早的成员关系数据一次性导入；成员关系是显式的——新建会话时选项目、"移动到项目…"动作、侧栏里的拖拽（触屏是长按后拖动）；项目可以改名、换位置、排序、连同会话一起归档（从归档里恢复）与删除；这份契约升到版本 3，版本 1 与 2 仍然服务。位置选择器合成一张面板：各台机器、每台机器上会话用过的五个最近文件夹、可按路径步进点选的文件夹浏览。侧栏状态随后接上（commit id: 653f33、e42343cb、402dc19b）：会话只要有任一对话在运行，侧栏行就显示工作状态；运行中的 subagent 显示在主对话输入框上方；没有会话的项目展开时只翻转折叠箭头。MCP 面板对 OAuth 已失败的服务器补了退出登录与重新登录的入口（commit id: 945cd7）。
+p2 的会话组织从平铺列表换成了属主定义的项目（commit id: 5a14e6）：项目是属主手动划分的会话分组，每个项目带一个默认位置，存在服务端 store 的两张表里（项目按位置排序、会话成员关系各一张），旧的项目 JSON 文件与更早的成员关系数据一次性导入；成员关系是显式的——新建会话时选项目、"移动到项目…"动作、侧栏里的拖拽（触屏是长按后拖动）；项目可以改名、换位置、排序、连同会话一起归档（从归档里恢复）与删除；这份契约升到版本 3，版本 1 与 2 仍然服务。位置选择器合成一张面板：各台机器、每台机器上会话用过的五个最近文件夹、可按路径步进点选的文件夹浏览。侧栏状态也已接上（commit id: 653f33、e42343cb、402dc19b）：会话只要有任一对话在运行，侧栏行就显示工作状态；运行中的 subagent 显示在主对话输入框上方；没有会话的项目展开时只翻转折叠箭头。MCP 面板对 OAuth 已失败的服务器补了退出登录与重新登录的入口（commit id: 945cd7）。
 
-p2 的提供方登录也不再随连接掉线一起消失（commit id: fb248c）：移动端 Safari 会丢掉后台标签页的套接字，而属主正要到提供方的页面完成登录——此前每一次浏览器回调登录都在重定向地址能粘贴回来之前被取消。现在未完成的登录只有在属主连续五分钟没有任何页面持有它之后才结束，重连或刷新都会保住它；属主重新发起登录会替换自己那份未完成的登录，结束消息说明原因（取消、离开、过期、服务停止）。
+p2 的提供方登录也不随连接掉线一起消失（commit id: fb248c）：移动端 Safari 会丢掉后台标签页的套接字，而属主正要到提供方的页面完成登录——此前每一次浏览器回调登录都在重定向地址能粘贴回来之前被取消。现在未完成的登录只有在属主连续五分钟没有任何页面持有它之后才结束，重连或刷新都会保住它；属主重新发起登录会替换自己那份未完成的登录，结束消息说明原因（取消、离开、过期、服务停止）。
 
-**p2 的备份搬成了独立插件，并补上了账号隔离。** 备份从运行时目录搬进 `apps/p2/plugins/backup/`（commit id: 10149e）：上传器负责单个 store 的上传，同步层从 outbox 拉取，普通提交后 5 秒、紧急提交后约 200 毫秒触发刷写；已同步到第几个序号的书签按目标分目录存放，切换目标会从整库复制开始。随后结构重整（commit id: 6215bf）：打开目标（目录或具名插件目标，具名目标最多等 30 秒等它的插件对象激活）、上传通道、契约分开，契约的起始调用改成带种类的标签联合，新增"服务器侧备份未就绪"错误码。同步层的写入者世代整个删除（commit id: a4c097）：p2 只把同步层用于备份、单个会话只有一个写入者，别的机器恢复出来的副本会分叉成新会话（理由写在 `packages/chord/docs/decisions.md`）。备份按账号隔离（commit id: 843353）：打开目标时返回当前凭据对应的账号，第一次上传时把账号写进书签目录，之后换账号登录只会得到"别的账号"状态，提交留在 outbox 等原账号回来。远端副本被删后可以重新全量上传（commit id: b81e9e）：同步层识别"远端为空"这一独立结果，上传器删掉本地书签后重试一次；其余的历史不匹配一律视为损坏，停止上传直到进程重启，避免无限重试。
+**p2 的备份搬成了独立插件，并补上了账号隔离。** 备份从运行时目录搬进 `apps/p2/plugins/backup/`（commit id: 10149e）：上传器负责单个 store 的上传，同步层从 outbox 拉取，普通提交后 5 秒、紧急提交后约 200 毫秒触发刷写；已同步到第几个序号的书签按目标分目录存放，切换目标会从整库复制开始。结构上，打开目标（目录或具名插件目标，具名目标最多等 30 秒等它的插件对象激活）、上传通道、契约分开，契约的起始调用改成带种类的标签联合，新增"服务器侧备份未就绪"错误码（commit id: 6215bf）。同步层的写入者世代整个删除（commit id: a4c097）：p2 只把同步层用于备份、单个会话只有一个写入者，别的机器恢复出来的副本会分叉成新会话（理由写在 `packages/chord/docs/decisions.md`）。备份按账号隔离（commit id: 843353）：打开目标时返回当前凭据对应的账号，第一次上传时把账号写进书签目录，之后换账号登录只会得到"别的账号"状态，提交留在 outbox 等原账号回来。远端副本被删后可以重新全量上传（commit id: b81e9e）：同步层识别"远端为空"这一独立结果，上传器删掉本地书签后重试一次；其余的历史不匹配一律视为损坏，停止上传直到进程重启，避免无限重试。
 
 关闭与换账号从此也有状态可报（commit id: d47601）：备份契约新增 `paused` 状态，两种情形此前静默——备份关闭但该 store 之前备份过（报 `paused`、原因 `off`，带已同步的序号，`apps/p2/plugins/backup/uploader.ts:40` 的 `pausedWhileOff`），这台机器换了别人的账号登录（报 `paused`、原因 `other_account`，该 store 的提交留在 outbox 等原账号回来，`uploader.ts:179`）；worker 把它作为状态上报（`apps/p2/plugins/backup/worker.ts:29`），界面与远端都能看出"为什么没在同步"。
 
-p3 应用本体随后建到了能发布的形态（commit id: 5f89cc，107 个文件、约两万行）：切片 1 重做——p3 有了自己的应用套件 `apps/p3/src/kit/`（app、config、identity、layout 各归一处），会话经插件的命名查询取用、列表继续加载而不重发已有行，登录沿用套件的 sign-ins 并带 owner 一次性链接。切片 26 是发布构建——应用以捆绑的 base code 发布，包名 `@earendil-works/p3`（`apps/p3/package.json:2`），`release:p3:local` 从源检出打本地发布包（根 `package.json:51`）。
+p3 应用本体已建到能发布的形态（commit id: 5f89cc，107 个文件、约两万行）：切片 1 重做——p3 有了自己的应用套件 `apps/p3/src/kit/`（app、config、identity、layout 各归一处），会话经插件的命名查询取用、列表继续加载而不重发已有行，登录沿用套件的 sign-ins 并带 owner 一次性链接。切片 26 是发布构建——应用以捆绑的 base code 发布，包名 `@earendil-works/p3`（`apps/p3/package.json:2`），`release:p3:local` 从源检出打本地发布包（根 `package.json:51`）。
 
 命令行入口 `p3`（`apps/p3/bin.ts`）管一机多 Pi：每个 Pi 就是一个数据目录（默认 `~/.pi/p3`，`--pi <名字>` 选命名 Pi、`--dir <路径>` 选任意目录），`p3 server` 前台运行（收到 SIGINT/SIGTERM 即关、worker 停下、数据目录的锁立即可用），`status`/`stop`/`restart`/`list` 经后台 supervisor 管理各 Pi 的服务器；HTTP 服务器带身份验证，启动前先检查 Node 最低版本；会话 worker 的内存基线定在 50 MiB（commit id: bddf3d），发布内存测试按 55 MiB 把关。
 
-内存治理接着往下做了两层（2026-11-19）：worker 的 V8 标志按 Node 版本设置（`apps/p3/src/install.ts:50`）——`--gc-memory-reducer-start-delay-ms=8000` 把 V8 内存压缩器的启动从默认的工作后 30 秒提前到 8 秒（Node 26 的默认太晚，一次突发请求产生的垃圾在旧生代留过测量点；Node 24 本来就是 8 秒，这让两个版本行为一致，（commit id: 942842））；Node 26 上再加 `--managed-zone-memory`（commit id: 60b893）——V8 自己池化编译器的 zone 内存、不从 malloc 分配，glibc 保留的已释放内存随之减少，五个 subagent 执行完毕后的实测占用从 48.7 降到 42.6 MiB；这个标志 Node 24 不认识、会拒绝启动，所以只在 Node 26 及以上添加。
+内存治理做了两层（2026-11-19）：worker 的 V8 标志按 Node 版本设置（`apps/p3/src/install.ts:50`）——`--gc-memory-reducer-start-delay-ms=8000` 把 V8 内存压缩器的启动从默认的工作后 30 秒提前到 8 秒（Node 26 的默认太晚，一次突发请求产生的垃圾在旧生代留过测量点；Node 24 本来就是 8 秒，这让两个版本行为一致，（commit id: 942842））；Node 26 上再加 `--managed-zone-memory`（commit id: 60b893）——V8 自己池化编译器的 zone 内存、不从 malloc 分配，glibc 保留的已释放内存随之减少，五个 subagent 执行完毕后的实测占用从 48.7 降到 42.6 MiB；这个标志 Node 24 不认识、会拒绝启动，所以只在 Node 26 及以上添加。
 
-密钥文件的写入也定了规矩（commit id: 7b570f）：一律用 rename 落到最终名字，绝不用硬链接——Android 禁止硬链接。运行时要求随后统一：Node 26.3.1 或更新版本处处生效（commit id: f94add）——五个 V8 标志合成一份常量清单，Node 24 分支与其测试删除；Android 的内核没有 `/proc/<pid>/task/<pid>/children`（内核未启用 CONFIG_PROC_CHILDREN），按它枚举 worker 子进程会报 ENOENT，`workersOf` 改为内核列表缺失时遍历全部进程按父进程找孩子。
+密钥文件的写入也定了规矩（commit id: 7b570f）：一律用 rename 落到最终名字，绝不用硬链接——Android 禁止硬链接。运行时要求已统一：Node 26.3.1 或更新版本处处生效（commit id: f94add）——五个 V8 标志合成一份常量清单，Node 24 分支与其测试删除；Android 的内核没有 `/proc/<pid>/task/<pid>/children`（内核未启用 CONFIG_PROC_CHILDREN），按它枚举 worker 子进程会报 ENOENT，`workersOf` 改为内核列表缺失时遍历全部进程按父进程找孩子。
 
-**p3 的基础重写成"只保留插件加载前必须存在的代码"**（commit id: 65dda7、c9de86c4、597d7d64、753bc0bb）。旧实现整体移到 `apps/p3/old/`，新基础的目标是让内核很小、其余能力全部以插件形式加载，每个会话的 worker 进程只加载它需要的模块。服务端启动顺序写在 `apps/p3/src/server.ts:73` 的 `startServer`：打开数据目录并取进程锁（`:75`，1 秒超时，取不到就报"另一个 server 正在运行"），建 store，建 host，建 Chord 的 HTTP 组件并挂 `/chord`（`:111`），建插件组件（`:125`），注册到会话 worker 的路由（`:138`），装载插件，最后写 `running.json`（`:180`）。路由的 `resolve`（`:144`）向 `WorkerRunners` 注册表要第一个 runner，由它启动 worker 进程；
+**p3 的基础重写成"只保留插件加载前必须存在的代码"**（commit id: 65dda7、c9de86c4、597d7d64、753bc0bb）。旧实现整体移到 `apps/p3/old/`，新基础的目标是让内核很小、其余能力全部以插件形式加载，每个会话的 worker 进程只加载它需要的模块。服务端启动顺序写在 `apps/p3/src/server.ts:73` 的 `startServer`：打开数据目录并取进程锁（`:75`，1 秒超时，取不到就报"另一个 server 正在运行"），建 store，建 host，建 Chord 的 HTTP 组件并挂 `/chord`（`:111`），建插件组件（`:125`），注册到会话 worker 的路由（`:138`），装载插件，最后写 `running.json`（`:180`）。路由的 `resolve`（`:144`）向 `WorkerRunners` 注册表要第一个 runner，由它启动 worker 进程；`admit`（`:143`）交给 `server-core.ts:44` 的 `admitSession`，条件是主体不是 worker 且会话存在——一个会话的 worker 永远够不到另一个会话的 worker。基础自己只提供三个注册表（`server-core.ts:21` 的 `serverCoreFacet`）：`ServerRuntime`（进程级对象）、`WorkerRunners`（按插件名取第一个 runner）、`LinkOpened`（每条 `/chord` 链路建立时的钩子）。模块隔离是代价控制的关键：`modules-server.ts` 与 `modules-worker.ts` 各自导入本进程需要的 API 模块，`KINDS`（`apps/p3/src/app.ts:11`）分别声明 server 与 worker 两种 facet 的 `hostPackages`，worker 进程因此不会加载服务端的 HTTP 组件。worker 侧启动在 `apps/p3/src/worker.ts:34`：fork 后立即建立 IPC 链路，收到 `start` 后打开自己会话的 store、创建 host 并连到服务端（`:117`），装载 worker 插件，`flushCompileCache()`（`:74`）让下一个 worker 复用编译缓存，然后报 `ready`；重载串行执行（`:77`）。关闭分两种：被要求关闭时等 store 里排队的提交结算完、把 `closed` 消息送到服务端，再关 host 与 store（`:48`）；3 秒后无论如何退出（`:51`）。插件划分上，`runner` 为每个会话启动一个 `WorkerProcess`、每个会话的操作排成队列（`apps/p3/plugins/runner/local-runner.ts:23`、`:110`），崩溃的会话进入 `failed` 状态、不自动重启，只由 `retry`（`:60`）或一次 rollout（`:75`）清除；rollout 只给脚本集合发生过变化的运行中 worker 发送新脚本（`:91`），用插件名加摘要做集合标识（`worker-process.ts:150`）。worker 的空闲自停由 `apps/p3/plugins/runner/worker.ts:9` 贡献的 `runner.idle` 决定：host 引用、作业、残留对象全为 0 且 `WorkerBusy` 为 0 时开始计时。`worker-process.ts` 的进程管理：`fork` 时 `detached: true`（`:57`）让 worker 成为独立进程组，停止时先发 `shutdown`、5 秒宽限后整组 `SIGKILL`（`:138`）；启动 60 秒未 ready 也终止（`:68`）；退出只有在服务端 store 的 `settled()` 完成后才计入（`:79`）。拓扑测试层（`apps/p3/test/topology.ts`）把服务端与会话 worker 放在同一进程内、用内存链路和各自的 SQLite 连接，facet 直接以模块导入、不经过构建，基础部分复用真实实现的 `src/server-core.ts` 与 `src/worker-core.ts`——它能做到真实进程做不到的事：在插件仍被使用时重载它（`topology.test.ts:41` 覆盖已打开的列表与行继续工作、已签发的登录仍然有效、空闲 worker 仍会自停；`:93` 覆盖访问控制）。发布契约也写成了测试（`apps/p3/test/release/release.test.ts`）：`dist/` 必须包含 `p3.js`、`main.js`、`worker.js`、`supervisor.js`、`minimum-node.js`，API 的 `d.ts` 必须齐全，插件只以源码形式发布且不含测试文件，一个只依赖已安装 API 的第三方插件必须能通过类型检查并从用户目录加载运行。代价是每个活跃会话一个 Node 进程，内存与启动开销随会话数增长——`apps/p3/src/install.ts:28` 的一组 V8 参数（`--liftoff-only`、`--optimize-for-size`、半空间 4 MiB）就是为此压制内存；基础代码不可重载，所以 `SessionRoute` 这类由基础路由使用的契约必须由 API 拥有、由插件实现（`apps/p3/src/api/v1/server.ts:84` 的注释说明了这条约束）。
 
-`admit`（`:143`）交给 `server-core.ts:44` 的 `admitSession`，条件是主体不是 worker 且会话存在——一个会话的 worker 永远够不到另一个会话的 worker。基础自己只提供三个注册表（`server-core.ts:21` 的 `serverCoreFacet`）：`ServerRuntime`（进程级对象）、`WorkerRunners`（按插件名取第一个 runner）、`LinkOpened`（每条 `/chord` 链路建立时的钩子）。模块隔离是代价控制的关键：`modules-server.ts` 与 `modules-worker.ts` 各自导入本进程需要的 API 模块，`KINDS`（`apps/p3/src/app.ts:11`）分别声明 server 与 worker 两种 facet 的 `hostPackages`，worker 进程因此不会加载服务端的 HTTP 组件。worker 侧启动在 `apps/p3/src/worker.ts:34`：fork 后立即建立 IPC 链路，收到 `start` 后打开自己会话的 store、创建 host 并连到服务端（`:117`），装载 worker 插件，`flushCompileCache()`（`:74`）让下一个 worker 复用编译缓存，然后报 `ready`；
+**联合类型改用 `kind` 判别**（commit id: 23cba8、befc2d59、32c71a6d、5a7479a8）。靠 `"field" in value` 判断成员的对象改为带 `kind` 字段的判别联合，让 TypeScript 的穷举检查在新增成员时直接报错。`RolloutHost` 改成三态（`packages/chord/src/node/plugins/plugins.ts:76`）：`reloaded` 带重载报告、`stopped` 表示步骤执行期间干净停止、`failed` 带错误；worker 对重载的回复只有 `reloaded` 或 `reload_failed`。Chord 的 `PluginSource` 改为 `{kind:"git"}` 与 `{kind:"npm"}`（`packages/chord/src/node/plugins/install.ts:27`），`commitSeries` 的结果改为 `stored` 与 `refused`；已编译的查询表达式节点（`WhereNode`、`ExprNode`）保持无 tag，因为它们是被存储的格式，改结构会破坏 outbox 与归档的兼容性。Durable 的改动带破坏性：工具的挂起（park）改为 `{kind:"sleep"}` 与 `{kind:"wait"}` 的扁平结构，`Wrap` 改为 `tool` 与 `section`，`onYield` 与 `beforeCompact` 的钩子结果改为 tag，`Conversation.submit` 改名 `admit`（`packages/durable/src/harness/submissions.ts:80`），`CommitResult` 改为 `stored` 与 `refused`（`packages/durable/src/types.ts:1359`）。p2 内部约 40处判断（位置解析、目录解析、偏好补丁、设置分节、分享确认、费用面板、登录回调、存储项目查找、迁移来源、宿主错误原因、聊天条目 id）一并改掉，共 49 个文件；明确保留 `in` 的位置是线上协议 schema 与对未知值的检查（MCP 项目文件、Backup begin、终端宿主协议、views v2）。收益是成员判断不再依赖字段猜形状，新增成员时编译器能指出所有未处理分支；代价是 API 破坏性变更与大量调用点同步修改。
 
-重载串行执行（`:77`）。关闭分两种：被要求关闭时等 store 里排队的提交结算完、把 `closed` 消息送到服务端，再关 host 与 store（`:48`）；3 秒后无论如何退出（`:51`）。插件划分上，`runner` 为每个会话启动一个 `WorkerProcess`、每个会话的操作排成队列（`apps/p3/plugins/runner/local-runner.ts:23`、`:110`），崩溃的会话进入 `failed` 状态、不自动重启，只由 `retry`（`:60`）或一次 rollout（`:75`）清除；
+**后随成员（followed members）让跨链路的状态读取按需付费**（commit id: f9f63a 起，ERNDL-1242）。chord 的对象状态成员此前一经声明就随每次同步跨链路传输；新的 `listOf` 与 `whileFollowed` 让"后随状态"只在被读取方跟随期间运行并跨链路，没人跟随时不产生流量；没有后随成员的对象为它们做的内存分配降为零——每个 hold 与远程对象一个 follows 字段、reader 状态一个标签。读取失败按失败来源裁决：依赖的失败随依赖一起等待并痊愈，参数自身的失败则中断读取（`packages/chord/docs/design.md` 的 §5-§27 记录设计）。每个列表成员都是 `listOf`（commit id: ae00a3，D60），notes 的顺序读取自己的行。
 
-rollout 只给脚本集合发生过变化的运行中 worker 发送新脚本（`:91`），用插件名加摘要做集合标识（`worker-process.ts:150`）。worker 的空闲自停由 `apps/p3/plugins/runner/worker.ts:9` 贡献的 `runner.idle` 决定：host 引用、作业、残留对象全为 0 且 `WorkerBusy` 为 0 时开始计时。`worker-process.ts` 的进程管理：`fork` 时 `detached: true`（`:57`）让 worker 成为独立进程组，停止时先发 `shutdown`、5 秒宽限后整组 `SIGKILL`（`:138`）；
+**worker 向 rollout 报告自己运行什么**（commit id: 0a2263 起，ERNDL-1296）。worker 经 `PluginRuntime.runs` 随 ready、reloaded、reload_failed 消息上报自己已加载的插件集合，workers 的 rollout 只发送 worker 尚未运行的集合，由 rollout 在自己的轮次、于 ready 或链路断开（readyOrEnded）之后判定；已发送集合及其 key 移除。配套修复连成一条线：rollout 从 start 消息判定启动中的 worker、不等 ready；恢复的 start 载入该 rollout 的集合、后续 rollout 在其 fork 之后发送；start 计时器经一个信号结束全部等待；ready 列出已加载内容（commit id: ec4f8c、d9ebb4 附近的评审轮次）。
 
-启动 60 秒未 ready 也杀（`:68`）；退出只有在服务端 store 的 `settled()` 完成后才计入（`:79`）。拓扑测试层（`apps/p3/test/topology.ts`）把服务端与会话 worker 放在同一进程内、用内存链路和各自的 SQLite 连接，facet 直接以模块导入、不经过构建，基础部分复用真实实现的 `src/server-core.ts` 与 `src/worker-core.ts`——它能做到真实进程做不到的事：在插件仍被使用时重载它（`topology.test.ts:41` 覆盖已打开的列表与行继续工作、已签发的登录仍然有效、空闲 worker 仍会自停；
+**命名查询按状态解析路径**（commit id: d3e330，ERNDL-1290、D125）。命名查询的路径按声明、加载中、失败三种状态解析——提供方以 Chord 自己的 not_ready 失败时，重读会正确失败，不再把失败状态当成可重试的加载中；重启后的旧尝试保留为 Serving 记录，排空期间 `#live()` 不再每次调用都新建对象。
 
-`:93` 覆盖访问控制）。发布契约也写成了测试（`apps/p3/test/release/release.test.ts`）：`dist/` 必须包含 `p3.js`、`main.js`、`worker.js`、`supervisor.js`、`minimum-node.js`，API 的 `d.ts` 必须齐全，插件只以源码形式发布且不含测试文件，一个只依赖已安装 API 的第三方插件必须能通过类型检查并从用户目录加载运行。代价是每个活跃会话一个 Node 进程，内存与启动开销随会话数增长——`apps/p3/src/install.ts:28` 的一组 V8 参数（`--liftoff-only`、`--optimize-for-size`、半空间 4 MiB）就是为此压制内存；
+**插件共享条目机制整体移除**（commit id: 8b5da8 附近批次，ERNDL-1305、D149、D152）。`createPlugins` 与 `testPlugin` 的 shared、`<package>/<entry>` 到已加载插件的解析、探查逻辑、包读取器、示例 81 与基准的 shared 用例全部删除——共享条目没有真实使用者；1292 期间的通用构建修复保留，测试改用相对副本重写，插件发现对已消失的目录停止检查。
 
-基础代码不可重载，所以 `SessionRoute` 这类由基础路由使用的契约必须由 API 拥有、由插件实现（`apps/p3/src/api/v1/server.ts:84` 的注释说明了这条约束）。
-
-**联合类型改用 `kind` 判别**（commit id: 23cba8、befc2d59、32c71a6d、5a7479a8）。靠 `"field" in value` 判断成员的对象改为带 `kind` 字段的判别联合，让 TypeScript 的穷举检查在新增成员时直接报错。`RolloutHost` 先改成三态（`packages/chord/src/node/plugins/plugins.ts:76`）：`reloaded` 带重载报告、`stopped` 表示步骤执行期间干净停止、`failed` 带错误；
-
-worker 对重载的回复只有 `reloaded` 或 `reload_failed`。Chord 的 `PluginSource` 改为 `{kind:"git"}` 与 `{kind:"npm"}`（`packages/chord/src/node/plugins/install.ts:27`），`commitSeries` 的结果改为 `stored` 与 `refused`；已编译的查询表达式节点（`WhereNode`、`ExprNode`）保持无 tag，因为它们是被存储的格式，改结构会破坏 outbox 与归档的兼容性。Durable 的改动带破坏性：工具的挂起（park）改为 `{kind:"sleep"}` 与 `{kind:"wait"}` 的扁平结构，`Wrap` 改为 `tool` 与 `section`，`onYield` 与 `beforeCompact` 的钩子结果改为 tag，`Conversation.submit` 改名 `admit`（`packages/durable/src/harness/submissions.ts:80`），`CommitResult` 改为 `stored` 与 `refused`（`packages/durable/src/types.ts:1359`）。p2 内部约 40处判断（位置解析、目录解析、偏好补丁、设置分节、分享确认、费用面板、登录回调、存储项目查找、迁移来源、宿主错误原因、聊天条目 id）一并改掉，共 49 个文件；
-
-明确保留 `in` 的位置是线上协议 schema 与对未知值的检查（MCP 项目文件、Backup begin、终端宿主协议、views v2）。收益是成员判断不再依赖字段猜形状，新增成员时编译器能指出所有未处理分支；代价是 API 破坏性变更与大量调用点同步修改。
+有一批功能合入后又回退，HEAD 不含：无状态 MCP 协议（2026-07-28 形态）整体回退（commit id: d9ebb41 的同批 revert，`Revert "feat(mcp,coding-agent): support the stateless MCP protocol"`）；转录通知的默认显示也回到关闭（commit id: e24c9d）。
 
 ### codemode：模型写代码、代码调工具
 
@@ -665,7 +726,6 @@ evals 是行为评测——用真实任务考察 agent 表现，不是玩具基�
 - 2026-10-14 基于 commit 3daa2028 补充：chord 包被 chord2 宿主运行时整体替换、实验性 server/protocol/client 三包、durable 新增代码模式、执行环境新增伪终端、pi 发布 v1.2.0、杂项——会话文档缓存按使用定界。
 - 2026-10-17 基于 commit 8efd314fa3 补充：chord 线上协议推进到 3 、durable 支持命名空间化 SQLite 存储、按模型覆…、pi-ai 的 GPT-6 思考等级切换保留提示词缓存、ki…、OutputBuffer/Progress 挪到 @eare…、pi 发布 v1.3.0。
 - 2026-10-20 基于 commit 73f8de80bc 补充：durable 升级为持久执行平台——睡眠成为持久状态、checkpointWhen 成为 durable 文档定义…、遥测体系已实现、pi-ai 收到 HTTP 413 一律判请求体积超限并触发…。
-- 2026-10-20 结构重组（三次）：第一次从"按包/子系统分节"改为"主轴问题 + 固定问题清单"；第二次改为设计规格形态（规则编号 + 现在时 + 取舍/验证）；第三次定为最终形态——问题主线的机制讲解：正文按问题组织，直接陈述机制、理由与客观对比，不带规则编号，不带个人化表述与评价性渲染；演进历史归修订记录。
 - 2026-10-21 基于 commit bdd9f0399d 补充：pi-ai 在 OpenAI Responses 上用 ad…、chord SQLite 新增 exclusive() 独占…、codemode worker 默认 2 个、PI_CODE…、扩展对话框在编辑器槽位成栈、TUI 进程未经 stop() 退出时同步重置终端模式。
 - 2026-10-22 基于 commit 58c0b02ce5 补充：durable 新增浏览器后端 IndexedDbStora…、pi-ai 收编客户端身份、分类模型接受图片输入、溢出恢复把失败助手消息、恢复或 /tree 时分支没提过的扩展工具按新注册规则激活、/compact 自定义指令也作用于拆分回合的前缀摘要、pi 发布 v1.4.0。另记一处正文已据此改写的变动：上轮…。
 - 2026-10-23 基于 commit 936e5f4 补充：只读 Harness、Storage.commit 契约加 adopt 回调、Anthropic 会话中途 system 更新越过转换不出…、成本合计区分服务商账单。
@@ -674,11 +734,9 @@ evals 是行为评测——用真实任务考察 agent 表现，不是玩具基�
 - 2026-10-26 基于 commit d5b3de22 补充：durable 把请求的思考档位记进任务检查点与助手消息（检查点新增可选 thinkingLevel 字段，与 agent-core 循环一致）。另记未入正文的小项：provider id 含斜杠时的 provider/id 引用解析修复（984cf664）；agent 目录为符号链接时 npm prefix 传真实路径（5f960a0e）；Windows 路径分隔符归一（0eea54f1）；pi-test.sh --no-env 清掉全部 provider 环境变量（911fbab3）。
 - 2026-10-26 基于 commit d5b3de22 补充：Agent Loop 节新增端到端流程图与 durable 阶段决策图，持久化节新增任务六态状态图（内容取自正文已有机制，不引入新事实）。
 - 2026-10-27 基于 commit 6c384aa3 补充：durable 的提交发布挪进 Storage.commit 的 adopt 内（遥测、观察者与宿主派发赶在等待与中止之前，被拒提交在判死前也发布，抛错的遥测记 host_error）；chord watch 监听器改收 { value, ops, retired } 变更对象（废弃是标志不是终点）、durable 文档监视跟随地址、watch 垫在同步观察者之上；模型目录加入 GPT-6.1 Terra；不可信 URL、终端文本与流式数据的处理收紧；工具搜索在查询恰好是工具名时把该工具排前（ae823bc0）。
-- 2026-10-27 文体修订：按"段落以问题为单位"的标准改写正文——变更清单式、时间线串联的段落改为问题立意（提交号降为注脚），过长段落按主题拆分；不引入新事实，机制描述与引用保持原状。
 - 2026-10-28 基于 commit 85c2ee3e 补充：崩溃循环触顶改为可见结束、宿主死亡时进行中请求计一次重试尝试、重试用尽以 runFai…、watch 词汇统一、会话历史窗口。
 - 2026-10-29 基于 commit c466a359 补充：Chord v2 开工、切片 6b 的 StoreStorage 让 durable…、durable 运行规矩、pi-env 守护进程被终止时终止自己的命令、线程起不来以…、pi.exec 输出上限 256 MiB。
 - 2026-10-30 基于 commit f09d01b8 补充：Chord v2 切片 7a 建成依赖模型、临时 -e 扩展源按需刷新、项目信任已保存的决定优先于自动信任。另记小项：图片缩放取 P…。
-- 2026-10-30 结构重构：按端到端讲解的标准改写正文——每个特性从"面对什么情况"讲起，把一次调用、一次提交、一次崩溃恢复从头走到尾；新增模型接入分层流转图、压缩触发流程图、系统提示词重放图、一次提交时序图、存储后端表、扩展接入口表、TUI 三层成本图、Chord v2 停泊状态图、codemode 日志重放时序图；术语首现处补充解释；不引入新事实，机制描述与引用保持原状。
 - 2026-10-31 基于 commit 918c6ffc 补充：Chord v2 切片 7b 重载进内核、Storage.commit 换多批签名并写入 group…、生成钩子新增 beforeProviderRequest、tool search 排序定形、chord 输出清洗先整段删 ANSI 序列再删单字符、codemode 的 tools.read() 支持 str…、env watch 的变更列表超帧上限。
 - 2026-11-01 基于 commit 8ffea8a1 补充：新包 pi-schema、官方测试套件 2222/2223、pi-ai 、Chord v2 切片 10 建成 HTTP 、durable 调度器空闲检查、git 源更新 clean 失败不再中止、移除带漏洞的依赖链、chord 插件模型提案。
 - 2026-11-02 基于 commit b556cfe5 补充：pi-schema 接管工具参数校验、校验器按 schema 对象编译一次并开 coercion…、扩展 import 的 pi-ai 解析到扩展视图模块保留…、Static 读 '~kind' 记号为 TypeBox s…、chord 切到 pi-schema、TUI 流式渲染缓存、包分工表、pi-schema 基准扩到 ata-validator/A…等。
@@ -697,5 +755,5 @@ evals 是行为评测——用真实任务考察 agent 表现，不是玩具基�
 - 2026-11-21 基于 commit 780bf31fca 补充：p3 基础重写四处、MCP 结果两条通道、供应商错误重试分类三批、指令角色默认值从 developer 改为 system 、Codex 思考等级作为 configuration_upd…、超大会话加载溢出、Chord 同步三处、编辑器历史去重等（57 条提交）。
 - 2026-11-23 基于 commit 69a6993486 补充：Responses 回放的 function 、p2 未完成的提供方登录在连接掉线后保留、属主五分钟无页面持…（3 条提交）。
 - 2026-11-24 基于 commit 7135638709 补充：分类器协议、p2 备份搬成插件、Wayland 剪贴板显式指定文本类型、超宽 Mermaid 图给出未渲染原因、p2 用 Cmd/Ctrl+Shift 切下一个会话（31 条提交）。
-- 2026-11-25 结构修订：commit 引用统一为（commit id: 六位）格式、记忆系统节补两个既有替代、生造词清理。
+- 2026-11-30 基于 commit ec4f8c0e 补充：chord 后随成员 listOf/whileFollowed、worker 上报运行集与 rollout 增量发送、命名查询按状态解析、插件共享条目移除、p3 listOf 全量与内存基准（957 条提交，revert 7 笔不计）。
 - 2026-11-25 基于 commit c11a73bf 补充：SSE 解码统一与线性读取、错误响应上报 onResponse、模型目录五笔（Claude thinking 查 models.dev、Gemini xhigh、Copilot 决策模型、OpenRouter 两笔）、启动对话框按程序状态上报、p2 备份 paused 契约、输出文件写失败不崩溃（23 条提交）。
