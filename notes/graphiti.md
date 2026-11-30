@@ -4,13 +4,13 @@
 |---|---|
 | 协议 | Apache-2.0 |
 | 主语言 | Python |
-| 笔记基准 | commit `a61333e`（2026-11-23，v0.32.0） |
+| 笔记基准 | commit `343a7bb`（2026-11-27，v0.32.1） |
 
 Graphiti 是 Zep（一个 agent 记忆产品）背后的开源引擎，定位"为 AI agent 构建时序上下文图谱"（`README.md:37-39`）。GitHub star 约 3.2 万。它把 agent 的对话和事件实时加工成一张知识图谱，但和传统知识图谱有个关键区别：每条事实带着时间属性，既能回答"现在什么是对的"，也能回答"什么时候开始对的、什么时候不再对"。用官方的说法："tracking what's true now and what was true before"（`README.md:48`）。
 
 先澄清两个常见误解：第一，graphiti 不是 agent 框架——它自己明确说 "Neither is an agent memory product: Graphiti is a framework for building graphs"（`README.md:89-90`），循环在外部 agent 那里，它只管建图和查图；第二，它是纯 Python 项目，没有 Rust 组件（网上有些文章提的 Rust 服务不存在，`server/` 是 Python 的 FastAPI 服务）。
 
-这份笔记按问题组织，不按 graphiti 的开发时间线：每个问题讲清 graphiti 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `72b5c59`（2026-10-28），跟进到 commit `a61333e`（2026-11-23）。
+这份笔记按问题组织，不按 graphiti 的开发时间线：每个问题讲清 graphiti 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `72b5c59`（2026-10-28），跟进到 commit `343a7bb`（2026-11-27）。
 
 ## 它要解决什么问题
 
@@ -105,7 +105,7 @@ graphiti 的切入点是给图谱加上完整的时间维度：每条事实（�
 
 ## 隔离与多租户
 
-隔离主键是 `group_id`（`nodes.py:101` 的注释就是 "partition of the graph"）：所有节点、边、episode 都带它，全文检索强制拼上 group_id 过滤（`search_utils.py:85-96`）。更进一层，group_id 可以映射到独立的物理数据库：作用域解析发现 group_id 与当前数据库不同时，调用 `driver.clone(database=group_id)` 切库（`_resolve_request_scope`，`graphiti.py:1600-1625`）。这个机制的由来很诚实：旧实现并发时共享同一个 driver 对象，两个租户的数据会写错库（代码注释里引用了他们自己的 issue #1676）——修 bug 修出来的多租户特性。
+隔离主键是 `group_id`（`nodes.py:101` 的注释就是 "partition of the graph"）：所有节点、边、episode 都带它，全文检索强制拼上 group_id 过滤（`fulltext_query`，`search_utils.py:85-98`；Neo4j 专用拼装 `_build_neo4j_fulltext_query`，`driver/neo4j/operations/search_ops.py:54-66`），多个 group_id 的 OR 条目整体包一层括号——Lucene 经典解析器里 AND 结合得比 OR 紧，不包的话 `A OR B AND (查询)` 只约束最后一个 group，其余组的过滤会静默失效（提交 c685bab）。更进一层，group_id 可以映射到独立的物理数据库：作用域解析发现 group_id 与当前数据库不同时，调用 `driver.clone(database=group_id)` 切库（`_resolve_request_scope`，`graphiti.py:1600-1625`）。这个机制的由来很诚实：旧实现并发时共享同一个 driver 对象，两个租户的数据会写错库（代码注释里引用了他们自己的 issue #1676）——修 bug 修出来的多租户特性。
 
 按 UUID 直接取数据这类绕过检索的入口，此前不校验归属：给一个别的租户的 UUID 就能读到那条边或那段摘要。现在按 UUID 的查询都接受可选的 `group_id`，给了就校验、不符直接报"找不到"（`EntityEdge.get_by_uuid`，`edges.py:339-363`；批量版 `get_by_uuids` 在 `:422`）；`summarize_saga` 同样接受 `group_id`，给了就先校验 saga 归属、取 episode 的 Cypher 也按 saga 的 group 过滤（`graphiti.py:681-733`）；`_validate_saga_scope` 还会回库核对已存在的 saga 是否真属于这个 group，防止只凭调用方传入的节点对象蒙混（`:160-173`）。MCP 服务端的事实与 saga 工具同步支持传 `group_id`，不传则退回配置里的默认 group（`mcp_server/src/graphiti_mcp_server.py`，提交 b0d2e4b、083f088）。
 
@@ -146,3 +146,4 @@ graphiti 的切入点是给图谱加上完整的时间维度：每条事实（�
 - 2026-11-16 基于 commit `869c1b2` 补充：同图并发摄入模式（PR 2154，窗口内并行抽取消歧、按调用序提交、提交时只修补碰撞条目，状态存储可换 SQLite 实现多进程同图），补入"建图"节与设计原则；身份属性匹配改走通用节点查询、经公开 API 生效并新增参数校验（PR 2153），补入消歧段；Kuzu 驱动从代码库整体删除（PR 2151），模型接入节相应改写。全篇行号引用按新代码核对更新。
 - 2026-11-20 基于 commit `c287b36` 补充：Anthropic 客户端不再向 messages.create 发送 temperature——anthropic SDK 1.0 起不接受该参数、Claude 5 与 Opus 4.7/4.8 模型拒绝它，设置非默认温度只记录警告、参数被忽略（提交 bdd832b、eacedbc），补入"模型接入"节。
 - 2026-11-24 基于 commit `a61333e`（v0.32.0）补充：新增嵌入式 Relate 图库驱动（可选依赖 `graphiti-core[relate]`、默认 `:memory:`、仅 Python 3.11 以上，PR 2158），"模型接入"节的驱动清单改为四套；按 UUID 取边、saga 摘要、MCP 事实与 saga 工具补上 group 归属校验（提交 653ee5f、991bed7、b0d2e4b），补入"隔离与多租户"节。
+- 2026-11-30 基于 commit `343a7bb`（v0.32.1，窗口含提交 c685bab）补充：Neo4j 全文检索的 group_id OR 条目整体加括号——Lucene 里 AND 结合得更紧，不括起来多 group 过滤只约束最后一个组，补入"隔离与多租户"节。
