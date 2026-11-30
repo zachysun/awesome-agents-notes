@@ -41,27 +41,6 @@ pi-schema 自身的能力面：与 TypeBox 的能力差已补齐（commit id: af
 
 有两个边界值得单独说：chord 的运行时只依赖自己的 delta 模块与 Node/浏览器内置能力，外加这两个 Pi 包（`packages/chord/docs/design.md`），任何应用都能拿去用；agent-core 在 2026-10-01 做过一次大瘦身，实验性 harness、会话存储、压缩、技能全移出去了，包里只剩 `Agent`、循环、代理流和类型——连 SQLite 后端都单独分包过，就是为了不拖上需要编译本地 C 代码的原生依赖，如今这个顾虑随存储一并移交 durable。这种"每个包各管一摊、依赖只朝一个方向流"的布局，跟 opencode 的 monorepo 思路一致，是大型 TypeScript 项目的常见章法。
 
-| 包 | 一句话职责 | 成熟度 |
-|---|---|---|
-| `ai` (pi-ai) | 统一多厂商大模型 API | 核心，已发布 |
-| `schema` (pi-schema) | 无依赖的 JSON Schema 构建器与无 eval 的校验器，也能为 TypeBox 写的 schema 推静态类型 | 已被 ai、agent、durable、chord 采用 |
-| `agent` (pi-agent-core) | agent 循环与工具调用（瘦身后只剩 Agent、循环、代理流和类型） | 核心，已发布 |
-| `coding-agent` (pi-coding-agent) | `pi` 命令本身：交互式编码 agent CLI | 核心，已发布 |
-| `tui` (pi-tui) | 终端 UI 库，特色是差分渲染 | 核心，已发布 |
-| `telemetry` (pi-telemetry) | 与厂商无关的可观测性契约 | 已发布 |
-| `durable` (pi-durable) | 持久化的会话/任务/文档运行时（内部代号 Pico） | 演进中 |
-| `env` (pi-env) | SSH 远程执行环境，配一个 Rust 守护进程 | 新独立 |
-| `chord` | 应用组合运行时 | 独立项目，只依赖 pi-schema 与 pi-telemetry |
-| `codemode` | 沙箱化的 JavaScript 执行环境，脚本唯一的能力是调用注入的工具 | 服务于 coding-agent |
-| `mcp` | 独立的 MCP 客户端包 | 服务于 coding-agent |
-| `evals` | Pi 编码 agent 的行为评测 | 内部工具 |
-
-包之间的依赖是单向的，下层不知道上层的存在：coding-agent 指向 agent-core 再指向 ai；durable 引用 chord 的类型与 delta、ai 的类型；chord 只依赖 schema 与 telemetry；telemetry 被 ai 和 agent-core 引用，自己不依赖它们。`schema` 包给的是"底下再垫一层"：自己无任何依赖，位置在 pi-ai 与 chord 之下、两者互为兄弟。切换已经完成（commit id: 6536f8、be039fb3，决定记录 `packages/chord/docs/decisions.md:2130-2139`）：ai、agent-core、durable 与 chord 的运行时依赖里都是 `@earendil-works/pi-schema`（各自 `package.json` 的 dependencies），TypeBox 在 pi-ai 退为开发依赖（`packages/ai/package.json:104`），主入口也不再再导出 `Type`/`Static`/`TSchema`。
-
-与 TypeBox 的能力差随后补齐（commit id: af79b0）：`unsafe<T>()` 给任意 schema 盖静态类型、`recursive<T>()` 用 $defs 加根 $ref 表达递归类型、`Validator.validate()` 只查错误不做强制转换、新增 `bigint()` 与 `equal`（deepEqual）；校验与强制转换支持 BigInt 与 Undefined，`Static` 支持 Enum、Tuple、BigInt、Undefined（`packages/schema/src/builders.ts:162`、`:177`）。数值检查收紧为 `Number.isFinite`，NaN 与 Infinity 不再通过 num（commit id: 55a5c6，`packages/schema/src/checks.ts:10`）。这意味着你在 `pi-ai` 里改一个协议实现，不用关心上面两层会受什么影响——它们只用统一的接口。
-
-有两个边界值得单独说：chord 的运行时只依赖自己的 delta 模块与 Node/浏览器内置能力，外加这两个 Pi 包（`packages/chord/docs/design.md`），任何应用都能拿去用；agent-core 在 2026-10-01 做过一次大瘦身，实验性 harness、会话存储、压缩、技能全移出去了，包里只剩 `Agent`、循环、代理流和类型——连 SQLite 后端都单独分包过，就是为了不拖上需要编译本地 C 代码的原生依赖，如今这个顾虑随存储一并移交 durable。这种"每个包各管一摊、依赖只朝一个方向流"的布局，跟 opencode 的 monorepo 思路一致，是大型 TypeScript 项目的常见章法。
-
 ## 主轴：进程随时会死，任务怎么接着跑
 
 大多数 agent 项目没有认真对待一个问题：进程死了，任务怎么办。常见的场景是：任务进行到一半终端关了、机器休眠了、部署重启了，回来发现活儿没了。聊天式的 agent 无所谓，用户重开一个会话就行。但 pi 的定位是 harness，给长时间运行的 agent 搭骨架：一个自主任务可能运行几个小时、几天，中间宿主进程因为部署、崩溃、休眠随时消失。这时问题就来了：活做到哪了？从哪里继续？"三小时后重试"这种等待谁来记得？进程都不在了，谁负责叫醒它？
