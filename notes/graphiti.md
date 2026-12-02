@@ -4,13 +4,13 @@
 |---|---|
 | 协议 | Apache-2.0 |
 | 主语言 | Python |
-| 笔记基准 | commit `343a7bb`（2026-11-27，v0.32.1） |
+| 笔记基准 | commit `11f5253`（2026-11-30） |
 
 Graphiti 是 Zep（一个 agent 记忆产品）背后的开源引擎，定位"为 AI agent 构建时序上下文图谱"（`README.md:37-39`）。GitHub star 约 3.2 万。它把 agent 的对话和事件实时加工成一张知识图谱，但和传统知识图谱有个关键区别：每条事实带着时间属性，既能回答"现在什么是对的"，也能回答"什么时候开始对的、什么时候不再对"。用官方的说法："tracking what's true now and what was true before"（`README.md:48`）。
 
 先澄清两个常见误解：第一，graphiti 不是 agent 框架——它自己明确说 "Neither is an agent memory product: Graphiti is a framework for building graphs"（`README.md:89-90`），循环在外部 agent 那里，它只管建图和查图；第二，它是纯 Python 项目，没有 Rust 组件（网上有些文章提的 Rust 服务不存在，`server/` 是 Python 的 FastAPI 服务）。
 
-这份笔记按问题组织，不按 graphiti 的开发时间线：每个问题讲清 graphiti 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `72b5c59`（2026-10-28），跟进到 commit `343a7bb`（2026-11-27）。
+这份笔记按问题组织，不按 graphiti 的开发时间线：每个问题讲清 graphiti 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `72b5c59`（2026-10-28），跟进到 commit `11f5253`（2026-11-30）。
 
 ## 它要解决什么问题
 
@@ -93,7 +93,7 @@ graphiti 的切入点是给图谱加上完整的时间维度：每条事实（�
 
 一个体现设计复用性的细节：建图时的边判重、找矛盾候选，调用的就是同一套 `EDGE_HYBRID_SEARCH_RRF` 检索（`edge_operations.py:526`）——对内"找出和这条新边相似/矛盾的旧边"与对外"找出和查询相似的事实"是同一个问题，一套实现两处用。
 
-过滤用 `SearchFilters`（`search/search_filters.py:55-73`）：按节点类型、边类型、来源/目标节点、UUID 列表过滤，四时间字段都支持区间和"是否为空"条件——"查 6 月时点有效的事实"这类时点查询就靠它。
+过滤用 `SearchFilters`（`search/search_filters.py:55-73`）：按节点类型、边类型、来源/目标节点、UUID 列表过滤，四时间字段都支持区间和"是否为空"条件——"查 6 月时点有效的事实"这类时点查询就靠它。边检索的时间条件在拼接 Neo4j 的 Cypher 时按"OR 组号_组内序号"给参数命名（`edge_search_filter_query_constructor`，`search_filters.py:122`，形如 `$valid_at_{i}_{j}`，`:164,195,226,257`）——此前只按组内序号命名，同一条查询带两组以上 OR 日期条件时参数互相覆盖，第一个组取到错误日期、条件常恒为假，命中的结果被静默丢弃（PR 1961）。
 
 ## 更新与遗忘
 
@@ -147,3 +147,4 @@ graphiti 的切入点是给图谱加上完整的时间维度：每条事实（�
 - 2026-11-20 基于 commit `c287b36` 补充：Anthropic 客户端不再向 messages.create 发送 temperature——anthropic SDK 1.0 起不接受该参数、Claude 5 与 Opus 4.7/4.8 模型拒绝它，设置非默认温度只记录警告、参数被忽略（提交 bdd832b、eacedbc），补入"模型接入"节。
 - 2026-11-24 基于 commit `a61333e`（v0.32.0）补充：新增嵌入式 Relate 图库驱动（可选依赖 `graphiti-core[relate]`、默认 `:memory:`、仅 Python 3.11 以上，PR 2158），"模型接入"节的驱动清单改为四套；按 UUID 取边、saga 摘要、MCP 事实与 saga 工具补上 group 归属校验（提交 653ee5f、991bed7、b0d2e4b），补入"隔离与多租户"节。
 - 2026-11-30 基于 commit `343a7bb`（v0.32.1，窗口含提交 c685bab）补充：Neo4j 全文检索的 group_id OR 条目整体加括号——Lucene 里 AND 结合得更紧，不括起来多 group 过滤只约束最后一个组，补入"隔离与多租户"节。
+- 2026-12-02 基于 commit `11f5253`（窗口含提交 912de01）补充：边检索时间条件的 Cypher 参数改按"OR 组号_组内序号"命名，修复多组 OR 日期条件互相覆盖参数、第一组取到错误日期导致结果被静默丢弃的问题（PR 1961），补入"记忆检索"节。
