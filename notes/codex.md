@@ -4,11 +4,11 @@
 |---|---|
 | 协议 | Apache-2.0 |
 | 主语言 | Rust |
-| 笔记基准 | commit `6b599f7a8`（2026-12-01） |
+| 笔记基准 | commit `396cf6b0d`（2026-12-05） |
 
 Codex 是 OpenAI 开源的编码 agent（agent 指能自主多步行动、调用工具完成任务的 AI 程序），主体用 Rust 编写，跑在用户自己的电脑上：终端里敲 `codex` 进入交互界面，让它读代码、改文件、跑命令、运行测试。规模不小：`codex-rs/` 目录下一百多个 crate（Rust 的模块/零件单位），四千六百多个 Rust 源文件，近两百万行代码（含测试）。在同类工具（Claude Code、opencode、Gemini CLI 这类终端编码 agent）里，Codex 的位置是官方出品、生产级强度的参考实现：一套 Rust 核心同时支撑终端界面、IDE 插件、桌面应用和云上服务，安全机制和上下文管理都做得非常系统。
 
-这份笔记按问题组织，不按 Codex 的开发时间线：每个问题讲清它现在是怎么解的、为什么这么解、代价是什么。讲法上，每个特性都把"一次请求、一个动作、一次恢复"从头走到尾。项目演进过程放在文末修订记录里。笔记起于 commit `4ca8e7aff` 前后（2026-09-21），跟进到 commit `6b599f7a8`（2026-12-01）。
+这份笔记按问题组织，不按 Codex 的开发时间线：每个问题讲清它现在是怎么解的、为什么这么解、代价是什么。讲法上，每个特性都把"一次请求、一个动作、一次恢复"从头走到尾。项目演进过程放在文末修订记录里。笔记起于 commit `4ca8e7aff` 前后（2026-09-21），跟进到 commit `396cf6b0d`（2026-12-05）。
 
 ## 它要解决什么问题
 
@@ -156,7 +156,7 @@ executor 能力发现按线程缓存，是这项治理里最大的一块。execu
 
 ### MCP 与外部工具
 
-MCP（Model Context Protocol，模型上下文协议）是一个开放标准，作用类似 USB 接口之于外设：不管工具是谁写的，只要按 MCP 实现一个服务器，Codex 就能发现并调用它的工具。数据库客户端、浏览器操作、内部 API 封装，都可以做成 MCP 服务器。一条 MCP 连接从建立到服务模型，生命周期由 `codex-mcp` crate 统一管理；协议层面的健壮性有两处保障。其一，MCP over HTTP 的旧版回退：旧服务器可能在 JSON-RPC 派发之前就拒绝 `server/discover`——它要求会话 ID 或拒绝请求的协议版本，HTTP 400 响应可能是空的、也可能不带匹配的 JSON-RPC 请求 ID，Codex 从此无法开始旧版握手；现在无会话的 `server/discover` 收到 400、且既无认证挑战也无要求校验的 JSON-RPC 错误码时，改用无会话的 initialize 重试一次（commit id: bfe3c8）。其二，请求编号防撞：Codex 与 MCP 服务器各自分配 JSON-RPC 请求编号，两边撞号时，服务器回给 Codex 回复 POST 的消息可能错误地解决 Codex 自己的待决请求；Streamable HTTP 客户端把 `202` 与 `204` 当作对己方结果与错误的确认，处理完就不再匹配待决请求（commit id: 6fd584）。
+MCP（Model Context Protocol，模型上下文协议）是一个开放标准，作用类似 USB 接口之于外设：不管工具是谁写的，只要按 MCP 实现一个服务器，Codex 就能发现并调用它的工具。数据库客户端、浏览器操作、内部 API 封装，都可以做成 MCP 服务器。一条 MCP 连接从建立到服务模型，生命周期由 `codex-mcp` crate 统一管理；协议层面的健壮性有两处保障。其一，MCP over HTTP 的旧版回退：旧服务器可能在 JSON-RPC 派发之前就拒绝 `server/discover`——它要求会话 ID 或拒绝请求的协议版本，HTTP 400 响应可能是空的、也可能不带匹配的 JSON-RPC 请求 ID，Codex 从此无法开始旧版握手；现在无会话的 `server/discover` 收到 400、且既无认证挑战也无要求校验的 JSON-RPC 错误码时，改用无会话的 initialize 重试一次（commit id: bfe3c8）。回退的判定集中在一处（`codex-rs/rmcp-client/src/http_client_adapter.rs:662-676`），stdio 发现出错时同样回退到旧版 initialize（`codex-mcp/src/connection_manager.rs:105`、`:120-123` 的 `legacy_fallback`），启动诊断带上 HTTP 状态与失败阶段——判定散在各传输里时，同类服务器在 HTTP 与 stdio 两条路上会走出不同的结果（commit id: a9b931、019afb、b49a38、47a65c）。其二，请求编号防撞：Codex 与 MCP 服务器各自分配 JSON-RPC 请求编号，两边撞号时，服务器回给 Codex 回复 POST 的消息可能错误地解决 Codex 自己的待决请求；Streamable HTTP 客户端把 `202` 与 `204` 当作对己方结果与错误的确认，处理完就不再匹配待决请求（commit id: 6fd584）。
 
 ```mermaid
 flowchart LR
@@ -184,7 +184,11 @@ flowchart LR
 
 跨环境的文件搬运有专门的工具：`multi_env_copy_file` 在两个已选环境之间直接拷贝文件、内容不进模型上下文——大文件的字节不必挤过对话窗口；两端各自过沙箱策略与权限检查，完成后返回拷贝字节数，同一个环境内的拷贝直接拒绝（commit id: e7de1f），那是普通文件工具的职责。
 
+**多环境回合的执行器工具必须显式定向，环境 ID 有了模型的叫法。** 挂了多个环境的会话里，一条 `exec_command` 或一份 `apply_patch` 此前可能默默落在"当前默认环境"上，模型想操作另一个环境只能靠猜。现在多环境回合的执行器工具要求显式目标：`exec_command` 的参数带 `environment_id`，`apply_patch` 的补丁文本带 `*** Environment ID:` 行，缺了定向直接报错——命令打在哪个环境上由模型亲口说出（commit id: 5d4f48）。配套地，环境 ID 有了模型可见的短别名：注册环境时分配会话作用域的别名（形如 `env731`），别名跨 worker 与 fork 保留，模型引用环境不必抄完整 UUID（commit id: e1e967、ec746e、065513）。本地子 agent 的线程 ID 分配权也能交给宿主（`ThreadManager::with_child_thread_id_generator`，`codex-rs/core/src/thread_manager.rs:826`，commit id: 39b9b7）；图片编辑可以引用来自多个环境的参照图（commit id: 8259e7）。
+
 MCP 连接的可观测与认证各有配套。连接尝试回报启动耗时（commit id: 264f7d、abc92e6bd）：每次连接带启动计时，逐服务器分别报各自的启动时长——慢服务器不再混在总数里。MCP 绑定捕获与目录刷新各自有独立的追踪 span（commit id: f2d308）——慢在哪一段看得分开。刷新争用的追踪带上了归属（commit id: 89bc43）：等待与持有刷新闸的 span 共享同一个闸 ID 与操作名，重叠的 span 能看出"哪个操作持着闸、谁在等"，后台 MCP 预热继承调度追踪上下文、Apps 目录刷新也有了自己的 span。Python 仓库工具运行时校验依赖哈希（commit id: 0e011c）：`uv run --frozen` 固定了依赖解析，锁文件与实际安装内容的一致性此前没人核对。扩展可以为 MCP 服务器供给按请求的认证（commit id: 7c5b50，`codex-rs/core/src/mcp.rs:444` 的 `with_request_auth_provider`）：扩展注册一个认证提供者，每个请求发出前问它要凭据，凭据过期也不必重建连接。session-start 钩子可以给会话注入加密的上下文（commit id: 5b10c1）——上下文加密进钩子载荷，写入磁盘的历史里看不到明文。扩展可以给 MCP 工具请求附加元数据（commit id: c764c4）：`ToolLifecycleContributor::mcp_tool_request_meta` 让扩展拿线程与回合数据和捕获的工具注册，往出站请求的 `_meta` 里添条目，重复的键被拒绝；`McpToolContext` 同时暴露注册插件的包 ID。桌面端的 MCP 连接走 Unix 域套接字（commit id: 6aaf2a，`codex-rs/codex-mcp/src/runtime.rs:1313`），不占用本地端口；控制器在线时远端控制的重连加快（commit id: 6a33df）。连接器维度的状态过滤与启动呈现两处收尾：MCP 服务器状态工具按 connector ID 过滤（commit id: 64527）——同一服务器的多连接不再把状态互相混淆；MCP 启动期间不再把 TUI 显示为"工作中"（commit id: 64221）。宿主代管的 worker 子线程此前继承宿主的会话来源，钩子分发把它们误认成根会话、在 worker 回合上错跑 `SessionStart` 与 `Stop`；现在按继承的会话 ID 识别宿主管理的 worker、派发 `SubagentStart` 与 `SubagentStop`，`SubagentStop` 的父转录按可用的直接父线程 ID 解析（commit id: 181d05）。
+
+**连接凭据的存放与工具审批的记账各补了一档。** 本地 MCP 的 OAuth 凭据存储可以整个关掉：`mcp_oauth_credentials_store = "disabled"`（`codex-rs/core/src/config/mod.rs:994`）让 Codex 跳过本地凭据的读写、删除与 OAuth 登录——凭据全部由宿主进程自己保管的环境里，Codex 侧不该再留一份副本（commit id: 39071d）。插件 MCP 服务器由启动器经 Unix 域套接字直连：套接字按 0700 权限创建、连接时校验对端的 PID 与 UID，别的本地进程接不上去（commit id: b0b5cf）；插件的 `enabled` 也能逐服务器显式覆盖默认启停（commit id: b77175）。扩展可以给每台 MCP 服务器挂出站请求钩子：钩子往请求的 `params._meta` 里加条目、附自定义 header，重复键拒绝（commit id: 8d3f0e）。工具审批的记账多了一种会话级形态：宿主给持久线程附上 `McpToolApprovalStore`（`codex-rs/core/src/mcp_tool_call.rs:1708` 的 trait、`:1359` 的会话级策略），每次查询与保存都核对绑定的成员与逻辑线程，凭据刷新与冷恢复之后仍然生效——批准过什么，只有这套私有存储能作数（commit id: 40c425）。elicitation 表单里的大整数不再被浮点转换吃掉精度（commit id: b5b912）。
 
 安全上有一个细节：本地 MCP 服务器通过 stdio 跟 Codex 通信，启动这类服务器时，Codex 会应用"只保留 stdio 描述符"的策略——父进程手里那些跟 MCP 通信无关的文件描述符（file descriptor，操作系统给进程手里的每个打开文件/管道/套接字编的号），不会跟着传进 MCP 服务器和它的子进程。无关的 FD 泄漏进子进程，等于把一个"可以触摸宿主文件"的门把手交了出去。
 
@@ -229,7 +233,7 @@ Windows 沙箱有一组细节保障（commit id: 5228d9、5a529c290、627b57921�
 
 **沙箱的启动路径只有一条线。** Linux 与 macOS 共享同一个沙箱启动器（commit id: 097a8a）——每个辅助进程不必各自执行一遍 `codex sandbox`，启动开销与代码路径都不再是双份；Seatbelt 命令的启动与等待退出拆开（commit id: 60fcb1），管道 I/O 的命令可以正常启动。准备工作归进平台后端（commit id: 6257fb、a4495dd5c、6ee9bc1ba）：`SandboxManager` 负责后端选择与共享准备，准备好的 `SandboxExecRequest` 在核心里保持完整、随命令走完启动全程，进程类沙箱在启动准备阶段就选定——工作区相对的权限规则要对上实际执行环境才有意义。Linux 侧两条配套：沙箱模式在启动辅助进程之前一次判定（commit id: bcff98，受管代理路由需要 bubblewrap 的网络命名空间，模式判定不能等启动完成再改）；系统 `bwrap` 的用户命名空间检测用 pidfd 等子进程退出（commit id: 29091c）——固定间隔轮询既慢又可能错过。系统配置的归属也各有其位：exec-server 的启动集中到 `WrappedSandboxCommand` 一处（commit id: c65601），沙箱的网络与 shell 凭据设置收拢成一套（commit id: 05ae1b）；系统 SSH 配置 drop-in 不被 Linux 沙箱掩蔽（commit id: 595f49，其间有过一次掩蔽的尝试又反转，commit id: ad1612）；原生沙箱的可执行路径与 PTY 派发名得到保留（commit id: c9df64）。跨平台还有一类隐蔽问题：TUI 连到另一操作系统上的 app server 时，客户端与服务器对路径的想象可能不一致——沙箱可写根、工作区根与线程工作目录的解析结果都在客户端与服务器之间保留（commit id: 7d458c、b967993f3、b82943092），`codex exec` 恢复时也保留已保存的沙箱权限（commit id: 89fead）——resume 此前把当前进程的沙箱默认值发了过去。
 
-沙箱的运行期有几条细节纪律。宿主代理桥的生命周期绑定到启动器（commit id: 641b4c）：沙箱退出或被取消时活跃连接必须关闭——代理桥在外层 supervisor 的线程里运行（转发信号、保留沙箱命令的退出状态），父进程死亡信号在父退出时终止受监督的子进程；桥路由在支持的平台上用私有描述符表、描述符耗尽后重试 accept，挂载清理放在独立 supervisor 里保证描述符耗尽时也能执行；透明 TCP 命名空间在 bubblewrap 子进程重执行沙箱 helper 之后创建，继承的凭据从内存清掉、为用户命名空间 ID 映射恢复 dumpability。托管代理设置每条沙箱命令只准备一次（commit id: e1b755）：代理设置绑定命令的执行环境，启动时再准备一遍会覆盖已绑定的设置——包括为它的 shell 准备好的凭据。远程 exec-server 的连接在建立阶段碰上传输提前关闭这类瞬时失败时重试（commit id: 930009）——初始化响应还没到客户端连接就断了，片刻之后新连接本可以成功。unified exec 的拒绝检查不多等（commit id: ab1ad9）：输出流已关闭、拒绝上下文已齐时，20 毫秒的额外等待直接跳过。运行时沙箱完整性检查暂时停用（commit id: c33275）：这套只做遥测的检查与沙箱强制已做的政策准备重复。
+沙箱的运行期有几条细节纪律。宿主代理桥的生命周期绑定到启动器（commit id: 641b4c）：沙箱退出或被取消时活跃连接必须关闭——代理桥在外层 supervisor 的线程里运行（转发信号、保留沙箱命令的退出状态），父进程死亡信号在父退出时终止受监督的子进程；桥路由在支持的平台上用私有描述符表、描述符耗尽后重试 accept，挂载清理放在独立 supervisor 里保证描述符耗尽时也能执行；透明 TCP 命名空间在 bubblewrap 子进程重执行沙箱 helper 之后创建，继承的凭据从内存清掉、为用户命名空间 ID 映射恢复 dumpability。托管代理设置每条沙箱命令只准备一次（commit id: e1b755）：代理设置绑定命令的执行环境，启动时再准备一遍会覆盖已绑定的设置——包括为它的 shell 准备好的凭据。文件系统策略的路径匹配加了惰性缓存（commit id: 18e247）：同一条策略反复对多条路径做 glob 匹配，编译与展开的结果按需缓存——每次匹配都从头算，长命令与大工作区的开销全在这。远程 exec-server 的连接在建立阶段碰上传输提前关闭这类瞬时失败时重试（commit id: 930009）——初始化响应还没到客户端连接就断了，片刻之后新连接本可以成功。unified exec 的拒绝检查不多等（commit id: ab1ad9）：输出流已关闭、拒绝上下文已齐时，20 毫秒的额外等待直接跳过。运行时沙箱完整性检查暂时停用（commit id: c33275）：这套只做遥测的检查与沙箱强制已做的政策准备重复。
 
 **路径别名与合成文件系统是 Linux 沙箱边界的两个隐蔽缺口，各有封堵。** 可写绑定此前按书写路径排序，路径经过符号链接时父挂载可能排在子挂载之后，后绑的写根会盖住沙箱已施加的 deny 掩码与只读挂载；现在按解析后的挂载目的地分组、每个目的地只绑一次且父先于子（commit id: df8dd9a），可写别名下的 deny 规则映射到物理路径、在只读挂载之后应用，窄路径的显式写授权保留——符号链接到 `/` 加项目别名的回归用例验证了拒绝文件不可读、只读文件抗写、受限父目录下显式可写子目录可用。只读受限沙箱围绕政策授权的路径搭一套合成文件系统，承载它的底层挂载此前保持可写，命令能在显式可写路径之外改写合成目录；现在 bubblewrap 完成挂载后把合成根、最小 `/dev` 与适用的 WSL 掩码重挂为只读（commit id: d96685）——重挂是非递归的，显式可写的子挂载照常可写，回归测试检查经符号链接读批准文件、写 `/dev/null`、在拒绝父目录下的允许子目录写入都成立，且不能重命名合成目录或在 `/dev` 下建未授权目录。Bubblewrap 候选可执行文件的查找也挪进了政策约束之内（commit id: 965ee8）：沙箱接管前评估候选路径时，按配置的文件系统限制评估、不把沙箱将施加的元数据保护与发现的 Git 元数据豁免算作已生效，权限解析失败直接跳过查找。shell 快照重放前先完成 Linux 沙箱路径绑定（commit id: 5729ac），重放读到的路径是沙箱视角的路径。
 
@@ -403,6 +407,10 @@ housekeeping 的运行时骨架随后补齐（commit id: cd1805、9544f09e7、56
 
 评审的输入还有两处收紧。PreToolUse 钩子改写了工具载荷时（调用 ID 保持不变），该 ID 的异步风险评分描述的仍是原动作——现在要求同步评审并丢弃原评估，钩子返回相同载荷时评审行为照常，没有关联工具审批上下文的 MCP elicitation 一并要求同步评审（commit id: 1108cb，`codex-rs/core/src/guardian/decision.rs:152` 的 `hook_rewrote_input`）。直连 MCP 调用的截图也进了同步评审：此前只有 Code Mode 调用返回的截图进评审证据，直接调用同一个 node_repl / cua_repl 连接器拿到的截图被漏掉，现在两者按调用顺序并列收入、各自的保留量上限独立计算（commit id: 7d6086，`codex-rs/core/src/tools/handlers/mcp.rs` 的捕获）。待决的 native 多 agent 调用自动成帧：multi-agent v2 历史启用时，Guardian 把待决调用与配对输出自动框成一份独立审批请求，此前依赖单独的 `guardian_native_action_framing` 特性标志，现在成为默认行为、标志移除（commit id: acd1a3）。
 
+**housekeeper 的整编有了批次形态。** 一批喂给整编会话的原始证据量此前没有显式上限，证据洪峰一来单批就膨胀。`[features.guardianv3.housekeeper]` 新增 `batch_limit`（`codex-rs/features/src/feature_configs.rs:371`），默认 100,000 估算 token，可配成 token 或条目（messages，工具调用与结果各算一条）两种模式（`feature_configs.rs:384` 的 `GuardianV3HousekeeperBatchLimit`）（commit id: 1b3eee、8ea329）。批次内的路由匹配按证据条目自己的序号进行（`codex-rs/ext/guardian-v3/src/housekeeper.rs:260-271`、`:376-381`），某一批的整编会话不可用时只跳过自己那批，其余批次照常路由——一批坏掉不再拖住整条证据链（`housekeeper.rs:228-249`，commit id: a83c6dd、bb5c56d）。sampler 的历史按完整批次追加（`codex-rs/ext/guardian-v3/src/housekeeper_sampler.rs:109`，commit id: 5a11878），频道描述改成累积摘要：新频道名以 256 UTF-8 字节为目标、摘要以 800 字节为目标（`housekeeper.rs:43-45` 的指导文本，commit id: 587c151、0d36af2），评审者首次 subscribe 一个频道时一并拿到该频道此前消息的累积摘要（`codex-rs/ext/guardian-v3/src/subscription_tools.rs:52`，commit id: d57d72b）——中途加入的评审者不必把频道从头读一遍。超长描述按 512 字节截断并带 `…[truncated]…` 标记（`codex-rs/ext/guardian-v3/src/lib.rs:39`，commit id: 09219a1），重复的描述保留最后一份参与路由（commit id: 60598b4、2505835）。证据重试的幂等键改用 SHA-256 摘要（`codex-rs/ext/guardian-v3/src/evidence.rs:39-45` 的 `EvidenceId::request_id`），超长频道名下重试键的长度有了硬上限（commit id: 906c97a）。超出额度的收件箱帖子按截断证据交付而不是丢弃（commit id: d374369），路由计数对不上时能恢复（commit id: 8e5955e），生成的描述尺寸有了计量（commit id: c45d358）。
+
+**评审的输入扩了两类，自动评审有了默认形态。** 上传的音频转写随证据进评审：核心侧新增音频转写的捕获与供给（`codex-rs/core/src/context/audio_transcript_provider.rs`、`codex-rs/core/src/session/audio_transcript_capture.rs`），评审者听到的不只是文字记录，还有语音说了什么（commit id: 3fc0431）。证据裁剪按序列化后的 JSON 大小降序进行——占字节最多的证据先被裁（commit id: 411e0f6），同步评审里 MCP 计划动作的长参数截成预览（`codex-rs/core/src/guardian/review_session.rs:808`、`codex-rs/core/src/guardian/review_session_setup.rs:421` 的 `reviewed_action_truncated`），评审报告的 `truncated` 字段说明哪些输入被裁过（commit id: 01931b、55c21d）。OpenAI 提供方加登录账号、审批模式按需、workspace-write 沙箱的组合此前每条动作都要人点头，现在默认启用自动评审（auto review，由 Guardian 拦下低风险动作）：日常用法的默认体验从"全人工"变成"机器先筛、可疑的留给人"（commit id: 258cae）。Guardian 自己的 token 用量记在发起它的那个线程的请求轨迹里（commit id: a5d572），V2 评分缓存的软重置改用上报的真实用量（commit id: 76d282）。评审者的 fork 与压缩跳过 Guardian 历史检查点（`codex-rs/core/src/session/guardian_checkpoint.rs:14-22`，commit id: 9309df、571493）——评审者整理自己的上下文时不必背着整套证据板。影子评审补了"V3 判定是否已就绪"的标签（`codex-rs/ext/guardian-reviewer/src/shadow_metrics.rs:157-163` 的 `v3_ready`，commit id: 404eb8），成对对比里"V3 没赶上"与"V3 判了不同"从此分得开。
+
 ### 凭据与出口流量
 
 密钥优先存进系统钥匙串（keyring，操作系统提供的加密存储），退一步存文件时也放在受保护的路径里。网关的 OAuth 凭据存哪可以显式选（2026-10-31，PR 58219）：`credentials_store = "file"` 时写进 `$CODEX_HOME/secrets/gateway_oauth.json`，原子写（先写临时文件再整体替换）；默认仍是 keyring——钥匙串在就用钥匙串，选文件是为了 headless 容器这类没有钥匙串服务的环境。凭据往远端送的路上，每个泄漏点各有一道防护：出现在命令输出里的凭据做掩码（远端命令与 Zsh shell 快照下都支持，PR 54309、54432）；执行器凭据按作用域授权，而不是一张全局通行证（PR 54346）；长期挂着的 stdin 凭据可以轮换（PR 54434）；大文件的内容不经模型上下文，直接走 exec-server 的 WebSocket 写入（PR 54135）。
@@ -450,6 +458,10 @@ OAuth 授权的刷新与身份交换之间加了一道锁：`AccountOAuthGrantLe
 **托管网络策略允许三种拼写跨来源合成**（commit id: bb1037）。`[permissions.network]`、`[network_proxy]`、`[experimental_network]` 合并成一份生效策略：同类列表由最高优先级来源整体替换（保留空列表表示清空），键值形式的 `domains` 按来源优先级逐选择器更新，同一选择器同时出现时 deny 获胜，空的 `domains` 映射不贡献任何更新；同文件内的镜像声明必须在"列表替换/逐主机更新"上一致，否则报错；跨来源的 Unix socket 路径规则仍要求单一拼写。合成结果会把等价的 deny 选择器写法带进代理策略，并在本地绑定关闭时要求附加 executor 的显式本地授权同时满足控制器允许列表（`codex-rs/config/src/requirements_layers/network.rs:74-210`）。代价是策略来源从"单一表"变成"多种拼写按优先级合成"，替换、清空、逐项更新这些语义分支需要显式错误提示，才能避免管理员误配。
 
 管理员对守护进程更新有了独立开关（commit id: 0f3a47）：`features.daemon_updates` 在本地托管 `requirements.toml` 或 MDM 策略中设为 `false` 时，同时阻止定时更新和手动替换守护进程包，用户配置无法覆盖，云端下发的配置拒绝该字段；策略生效时 TUI 隐藏 `/daemon` 中的更新操作、在版本提示里不再推荐更新（`codex-rs/config/src/requirements_layers/layer.rs:119-125`、`codex-rs/tui/src/app/remote_control.rs:16-30`）。插件的三个命令也统一了配置来源（commit id: df6064）：`codex plugin add` 与 `codex plugin list` 使用带云配置层的共享配置构建器并透传 CLI 覆盖，`plugin remove` 仍用本地加载器，三者统一使用已加载配置的 Codex home。
+
+**托管网关的认证配置、代理的令牌授予与请求身份头各自补齐。** 托管网关的 `[gateway.auth]` 支持可省略的 OAuth 配置加自动发现：配置服务器与网关的 OAuth 发现要求显式的 client ID，匿名发现不再被接受——发现端点该向谁登记这次授权，必须有明确的属主（commit id: 283fca、d62166）；网关已发现的 OAuth 复用给托管网关的模型推理，主认证不被二次授权覆盖（commit id: ed3678、c4fcff）。网络代理支持宿主把 JWT bearer 授予绑定到代理路由（`codex-rs/network-proxy/src/runtime.rs:1221` 的 `bind_jwt_bearer_grant`）：工作负载拿到的不再是一张长期通行证，而是一张写明能走哪条路由的短票（commit id: 312c85、494c43）；OAuth 的 SSH 隧道在 HTTP/3 不可用时回退 WebSocket 传输（commit id: 077533）。认证后的 Responses 请求带上 `x-codex-installation-id` 头（`codex-rs/core/src/client.rs:173`），服务端能把同一台机器的请求串起来看（commit id: f20d48）。自定义模型提供方多了月度花费读取：`usage_url` 指向的端点供 `/status` 展示用量，网关花费也进账号限额（commit id: badc48、986dc8）。工作负载身份登录的问题排查进了 `codex doctor`，TLS 失败明确上报，登录状态显示身份账户详情（commit id: b6743d、3fef28、0f5e7b）。
+
+模型接入侧三笔。Amazon Bedrock Runtime 的 profile 启用 Responses Lite，捆绑工具能力随提供方继承（commit id: d8ccc0f、1759ac）；模型目录可以省略"可写根"的固定句式——每个模型被迫带一句相同的提示词成本省掉了（commit id: 83545f）；本地提供方的初始化代码从 codex-core 拆进独立的 `codex-local-providers` crate，核心层与"本地模型怎么起"解耦（commit id: a7e4b4）。
 
 ## 上下文管理
 
@@ -510,7 +522,7 @@ flowchart TD
 
 压缩时的选择算法随后改了一处优先级（commit id: ea8ccc）：花 carryover 额度之前先把显式 pin 整条、按原顺序放进结果，额度只作用于其余历史。`has_explicit_retention_pin()`（`codex-rs/core/src/compact_remote_v2.rs:749-795`、`codex-rs/history/src/lib.rs:361-380`）区分"调用方注入的 pin"与"功能层保留但无显式 pin 的条目"，后者的媒体内容仍按历史计费。此前一条超大 pin 会把普通用户消息挤掉——被明确要求保留的内容，结果被额度算法排在了后面。
 
-远程压缩 v2 的请求开始带上回合的 `final_output_json_schema` 与采样严格性（Guardian 判定格式用非严格），目的是让压缩请求与普通采样在同一个 `prompt_cache_key` 下共用的缓存前缀能命中——注释写明"Responses 独立生成压缩摘要，schema 不影响摘要内容"（commit id: 9ee453）。紧接着的修正划出例外（commit id: ed0271）：`gpt-5`、`gpt-5.1`、`gpt-5.2`（排除 `gpt-5.2-codex`，另含 `gpt-5.4-nano`，兼容 Bedrock 的 `openai.` 前缀）这些 legacy 模型族仍不带 schema，因为它们把压缩摘要输出在 final 通道上、schema 会约束摘要本身（`codex-rs/core/src/compact_remote_v2_attempt.rs:184`、`:212`）。两笔合起来是一个明确的次序：缓存命中率与摘要正确性冲突时，摘要正确性优先；判定写成模型名前缀匹配，未知的新模型默认按"有独立摘要通道"处理。
+远程压缩 v2 的请求开始带上回合的 `final_output_json_schema` 与采样严格性（Guardian 判定格式用非严格），目的是让压缩请求与普通采样在同一个 `prompt_cache_key` 下共用的缓存前缀能命中——注释写明"Responses 独立生成压缩摘要，schema 不影响摘要内容"（commit id: 9ee453）。紧接着的修正划出例外（commit id: ed0271）：`gpt-5`、`gpt-5.1`、`gpt-5.2`（排除 `gpt-5.2-codex`，另含 `gpt-5.4-nano`，兼容 Bedrock 的 `openai.` 前缀）这些 legacy 模型族仍不带 schema，因为它们把压缩摘要输出在 final 通道上、schema 会约束摘要本身（`codex-rs/core/src/compact_remote_v2_attempt.rs:184`、`:212`）。两笔合起来是一个明确的次序：缓存命中率与摘要正确性冲突时，摘要正确性优先；判定写成模型名前缀匹配，未知的新模型默认按"有独立摘要通道"处理。压缩的决定权在线程（commit id: 1b8b55）：线程自己的自动压缩设置（开或关、阈值多少）对后台压缩同样生效，后台任务不能越权替线程决定压缩；压缩时活跃输入项在上下文里的相对次序也保留（commit id: b1387d）——输入与工具输出交错的历史被打乱次序后，模型读到的是语义相同但结构陌生的对话。
 
 ### 缓存利用
 
@@ -625,6 +637,8 @@ NFS 上的线程历史写入换了策略（commit id: 45bdaf）：本地线程�
 
 分页线程中活跃回合仍持有的 MCP 工具结果可以释放（commit id: 7642e8）：一批达到 `THREAD_ITEMS_MAX_LIMIT` 的成功调用按 item ID 回读存储，只有存储内容与内存完全一致才释放，截断预览、元数据不符、缺失或失败的结果继续留在内存；以全历史恢复时按 item ID 补取，避免旧分页返回过期结果。
 
+线程与回合的持久化面还有几处补齐。持久线程支持预备创建：宿主可以先把线程的存储与元数据备好，真正的首条输入来了再接管，冷启动路径上"建存储"与"跑第一回合"不再串行（commit id: 8c04e2）。排队输入统一走一个请求类型（`EnqueueRequest`）： steer、排队、恢复场景各说各话的入队参数收成一种形状（commit id: 4e2490）。计划性睡眠不再写 `<turn_aborted>` 标记（`codex-rs/core/src/context/turn_aborted.rs:9-12` 的标记、`:33-35` 的中断指导文本）：定时睡眠、等待唤醒这类按设计暂停的回合，历史里留一个"被中断"的记号会误导恢复后的模型，只有真正的打断才值得留痕（commit id: cffa2f）。临时线程不再读线程存储：ephemeral 的标题请求这类一次性用途本来就写盘，启动时跳过存储查找（`codex-rs/core/src/session/session.rs:1978-1980`，commit id: 12cd0d、a47d23）。分页历史的恢复把 token 用量也还原：压缩后重启的会话此前丢掉累计用量，新一轮的额度与提示又要从头数（commit id: 214b90）——这是"用量记录带模型归属"那条线的收尾。只读权限跨多次恢复保留（commit id: 6dab58），客户端生成的回合 ID 在排队与恢复之间不换（commit id: 50372d）——恢复前后对得上是同一个回合，事件流与引用才不会断。
+
 ## 并发与多任务
 
 Codex 的并行工作分三层：会话级的工作树、会话内的 subagent、以及多个 agent 组成的协作团队。三层共用同一套回合准入、生命周期与唤醒机制，差别在协作边界：工作树隔离文件系统，subagent 隔离上下文，团队隔离角色与职责。
@@ -673,7 +687,7 @@ worker 被驱逐后由兄弟 agent 唤醒时，权限不再丢失（commit id: 6
 
 工具一共九个（`MessageBoardTool`，`codex-rs/message-board/src/tools/selection.rs:6-21`）：建频道、列频道、列线程、搜帖子、读线程、读帖子、订阅、退订、发帖（发帖默认把作者订阅上并通知收件人）；使用方可以只暴露其中一部分、按给定顺序——比如只给 `read_thread` 与 `list_threads` 做一个只读视图，agent 扩展自己的工具集与顺序由 `MessageBoardTool::DISCUSSION` 固定（commit id: 8d06d6）。配套有按模板初始化（新消息板搭好初始频道）、频道描述、以及权限与结构化拒绝——谁能读哪个频道有据可依，拒绝时返回结构化的原因，而不是一句干巴巴的报错。
 
-写入与查询侧后来又补了三个接口（2026-10 下旬）：`upsert_channel` 建频道或只替换描述，已有帖子、作者、创建时间与订阅原样保留，不发任何通知（`codex-rs/message-board/src/api.rs:51`，（commit id: 2f1cc5））；`append` 静默追加——不把作者订阅上、不通知订阅者，支持新频道、已有频道与线程内回复，提交说明写明的用途是"往板上记录证据"（`api.rs:75`、`:220`，（commit id: b719a7））；频道的订阅查询支持分页（commit id: 2839ed）。板面的读侧后来多了一层约束口径：只读视图（commit id: 632eee）把板投影给评审者使用——检索与订阅都在视图上进行，写入口不暴露；频道订阅支持批量原子更新（commit id: eb485f），一批订阅要么全部生效要么全部不动。
+写入与查询侧后来又补了三个接口（2026-10 下旬）：`upsert_channel` 建频道或只替换描述，已有帖子、作者、创建时间与订阅原样保留，不发任何通知（`codex-rs/message-board/src/api.rs:51`，（commit id: 2f1cc5））；`append` 静默追加——不把作者订阅上、不通知订阅者，支持新频道、已有频道与线程内回复，提交说明写明的用途是"往板上记录证据"（`api.rs:75`、`:220`，（commit id: b719a7））；频道的订阅查询支持分页（commit id: 2839ed）。板面的读侧后来多了一层约束口径：只读视图（commit id: 632eee）把板投影给评审者使用——检索与订阅都在视图上进行，写入口不暴露；频道订阅支持批量原子更新（commit id: eb485f），一批订阅要么全部生效要么全部不动。容量的口径也放宽了：频道名上限从 128 提到 512 字节、频道描述从 512 提到 1600 字节（`codex-rs/message-board/src/api.rs:25` 的 `MAX_CHANNEL_BYTES`、`ChannelDescription::MAX_BYTES`），单次工具响应的上限从 8000 提到 11900 字节（`codex-rs/message-board/src/tools.rs:49`）——Guardian 的累积摘要与新频道指导都要更大的格子才装得下（commit id: 623967）。本地消息板支持全量导出（`codex-rs/message-board/src/local/export.rs:24` 的 `export`），按弱一致性读出整张板面的全部频道——诊断与备份需要一份完整快照，逐频道查询拼不出全局视图（commit id: 396cf6）。
 
 **消息板新增了自己的 MCP 服务器**。板上工具不再只经内部工具注册暴露：独立可执行 `codex-message-board-mcp` 经普通 MCP 配置在 `/mcp` 提供讨论工具，背后是既有 SQLite 板与只读注册表，要求 bearer 认证、并对照持久化的 agent 成员资格校验 `threadId`/`sessionId` 元数据，额外放行的 HTTP 主机用 `--allowed-host` 声明；`serve_http` 同时是库入口（`codex-rs/message-board-mcp/src/http.rs:43`，（commit id: 18c6db），PR 58904）。连接可打包成插件（commit id: 517960，PR 58908），也可由进程内启动器启动（commit id: 6c4fa8，PR 58909）。更进一步是自动发现：`agent_message_board_mcp` 特性开启时，一棵派生树作用域的临时 HTTP MCP 板自动起、不配插件不配端点，父子 agent 共享板状态而各自保留宿主绑定，参与的线程都在板就活着，板工具调用经 MCP 服务器配置串行化；该特性默认关，开启时优先于 `agent_message_board`（`codex-rs/features/src/lib.rs:1676-1677`，（commit id: 9c23d9），PR 58973）。TUI 配套可选的侧栏会话窗格（commit id: db227a，PR 58992）；agent 的跟进消息可经原生回合输入投递进来（commit id: 05c08d，PR 58829），注入的 agent 消息尊重投递边界（commit id: ac21e5，PR 58988）。
 
@@ -687,6 +701,8 @@ worker 被驱逐后由兄弟 agent 唤醒时，权限不再丢失（commit id: 6
 
 **多代理 V2 与 V3 的运行时判定收进一个谓词。** 哪些版本走 V2 runtime（路径寻址 worker、回合级执行槽）由 `MultiAgentVersion::uses_v2_runtime`（`codex-rs/protocol/src/protocol.rs:3523`）统一回答，subagent 派生与恢复、分叉历史处理、消息路由都按它分派（commit id: bda8fc）；V2 runtime 也开始承载 V3 的选择器——此前启用 multi_agent_v2 会把新线程锁在 V2 工具版本上，首回合用不上用户选的模型（commit id: 808f33）。V3 的 worker 交互形态随之定型（commit id: 31d8ed）：`send_message` 在空闲 worker 的既有会话里开启新回合，worker 被逐出后也能这样恢复，输入以 MESSAGE 形式投递；发往 `/root` 仍按其唤醒策略；`followup_task` 从 V3 工具集移除。hosted root 的唤醒与投递顺序补了两处（commit id: 39e701、89a5bb）：native 工具关闭时，注入的明文 agent mail 此前只持久化、不唤醒处于持久休眠的 hosted root，现在注入后调度一次邮箱唤醒；注入的 send_message 纠正此前可能先于它所指的 followup_task 到达——回合本地输入先于邮箱排空——现在纠正排在待决 follow-up 任务之后，历史检查点打断也不再丢已出队的纠正批次。
 
+**V3 worker 的交付协议换成了"交出去、再放手"。** `interrupt_agent` 在 V3 工具集里被 `stop_agent` 取代（`codex-rs/core/src/tools/handlers/multi_agents_spec.rs:367` 的工具定义、`codex-rs/core/src/session/worker_stop.rs` 的执行路径，commit id: 9f0259）：打断一个 worker 隐含"它的产出要怎么处理"的问题，停用则把语义摆明——停就是停。配套的交付纪律是 V3 worker 的最终答案不再自动转发给父会话：worker 说"我做完了"不等于结果已经交回，必须经 `send_message` 显式交付，再 `stop_agent` 放掉执行槽；工具集检查在派发前拦截缺一不可的配置，错误文案写明"V3 worker 需要 send_message 与 stop_agent"（`codex-rs/core/src/tools/spec_plan.rs:575-589`，commit id: b9cbe0）。`stop_agent` 让 worker 跑完当前工具批再停（commit id: 18cf9e），停止方等 worker 释放执行槽后才算停完（commit id: aadf11）。V1 多代理工具也补了会话所有权检查——别家会话的 agent 不能被本会话的工具停掉（commit id: 01192c）。自动转发省了模型一次显式动作，但也让"结果算不算交付"变成猜测；显式交付把交付责任放回协议本身。
+
 ### 临时分叉
 
 **临时分叉问一次模型。** 两个入口，同一思路——临时问一句，不付缓存和历史的代价。一个是预测分叉（experimentalPredictionMode）：从一个已加载的父会话造**临时**分叉，此时拒绝覆盖配置、指定路径、回退旧回合这些选项，完整继承父会话生效中的配置、工具、环境、协作设置、被禁插件和持久历史，响应里回报分叉实际生效的模型、服务档位和思考力度。另一个是 thread/sample（实验性，2026-10-20，（commit id: 8f8e7a））：app server 新增请求，在一个继承已加载线程全部上下文与配置的临时分叉上收集一次模型回复，返回源回合 ID、响应 ID、助手文本和 token 用量，源会话不做任何修改。
@@ -695,7 +711,7 @@ worker 被驱逐后由兄弟 agent 唤醒时，权限不再丢失（commit id: 6
 
 后续补了两项（commit id: a4c919、01448946）：`thread/sample/cancel` 按 `requestId` 取消同一连接上的采样，返回空响应、采样以 `sample canceled` 结束、临时分叉随即回收，重复取消与未知 ID 都是无害的空操作；`thread/sample` 的 `disableMcp` 与 `thread/fork` 的 `experimentalDisablePredictionMcp`（后者要求同时开 `experimentalPredictionMode`）在继承历史含增量工具且走 Responses Lite 时按请求禁用 MCP 服务器——通过线程级策略排除已配置的服务器与运行时贡献、MCP 刷新后依然生效，继承的历史前缀原样保留、工具移除以指令追加，父线程的工具不受影响。
 
-采样还能对着进行中的回合做（commit id: c37fd5）：`thread/sample` 新增 `allowInProgressTurn`（默认关闭），源回合继续运行时取一份最新快照采样——要求仍是最新回合，采样期间源历史变化不再作废结果；快照带一条上下文说明"源未停止、未决工具调用在副本里可能显示为 aborted"，并抑制副本默认的中断消息。采样提示词的 4,000 字节上限随后删除（commit id: 8e9746），更长的采样请求直接放行。采样还能换模型（commit id: 0bc1e7）：`thread/sample` 支持按样本指定模型覆盖，客户端此前只能用源线程的模型。
+采样还能对着进行中的回合做（commit id: c37fd5）：`thread/sample` 新增 `allowInProgressTurn`（默认关闭），源回合继续运行时取一份最新快照采样——要求仍是最新回合，采样期间源历史变化不再作废结果；快照带一条上下文说明"源未停止、未决工具调用在副本里可能显示为 aborted"，并抑制副本默认的中断消息。采样提示词的 4,000 字节上限随后删除（commit id: 8e9746），更长的采样请求直接放行。采样还能换模型（commit id: 0bc1e7）：`thread/sample` 支持按样本指定模型覆盖，客户端此前只能用源线程的模型。采样回复支持流式（commit id: 350d8a）：临时分叉产出的初稿文本可以在采样进行中先送出来，客户端不必等采样完整结束才看到第一个字。
 
 ## 终端界面
 
@@ -719,7 +735,11 @@ TUI（Text User Interface，文本用户界面）是在纯终端里画出来的�
 
 对话渲染也拆成准备、绘制、收尾三步，能只画进外层指定的矩形区域，由输入触发的重绘把区域外的格子从上一帧原样搬过来、居中弹窗关闭时用保存的缓冲恢复被遮住的旁边内容（`codex-rs/tui/src/app/owned_transcript.rs:29-34`、`:199-201`、`:531-535`，（commit id: 8c811e），PR 58718），但生产路径传入的区域仍是 `None`、照旧画整屏（`owned_transcript.rs:197-198`），"外层"是什么提交里没有说明。
 
+多后端各自的保留状态收进了专门的容器（commit id: 2b282f）。`BackendThreads`（`codex-rs/tui/src/app/backend_threads.rs:73`）把每个后端自己的 agents overview 线程与事件通道集中保管，总览页按当前后端取用（`codex-rs/tui/src/app/agents_overview.rs:44`）——状态散落在全局字段里时，切后端留下的旧线程引用就是串台的入口。配套三道：线程身份跨后端校验（commit id: a3bca8），运行时覆盖按后端各自作用域（commit id: c4c02a），断线重连的恢复只影响出问题的那个后端（commit id: ed3ccd）；TUI 的后台工作绑定到发起它的 app-server 连接，连接没了后台工作跟着收（commit id: 7b680b）。
+
 `codex exec` 也接进了共享的 app-server 客户端（commit id: 598df2）：非交互执行全程改用 `AppServerClient`，回合完成收敛到 `finish_turn`（`codex-rs/exec/src/lib.rs:1414`），统一处理服务端与线程流断连；远端地址解析与认证令牌解析挪进 `codex-app-server-client` crate，TUI 转出复用。随后 `codex exec --remote <ADDR>` 直接在已有 app-server 上跑非交互回合（commit id: e51c55，`codex-rs/exec/src/cli.rs:22-32`）：沿用该服务器的配置与凭据，可开新线程或按 UUID 续跑，人类可读或 JSON 输出，bearer 令牌经 `--remote-auth-token-env` 指定的环境变量提供；冲突的端点选项拒绝、不支持的 agent 配置覆盖拒绝、活跃线程拒绝，服务器在回合完成前断连报错误。
+
+exec server 的 stdio 传输支持多路复用（commit id: 5d32c0）：`--listen stdio-mux`（`codex-rs/exec-server/src/server/transport.rs:95` 的解析、`:172` 的分发）在同一条标准输入输出管道上按 HTTP/2 帧多路复用多个流——宿主与执行器之间只有一对管道时，多个并发会话不必各占一条。本地 `codex exec` 的输出也变得可中断（commit id: 6cc6ce）：输出写入此前卡在管道上时 Ctrl+C 无济于事，现在输出移到专职线程，写入阻塞不妨碍打断信号送达。
 
 **远程控制可以从界面管理了**（commit id: 5f775c）。`/rc`（或 `/remote`）为受管的本地后台服务器开关远程控制：菜单检查偏好是否已为下次重启保存、保存失败会报告；启用后 Add device 显示手动配对码。查看云会话时也能用它管理本地服务器，动作只作用于本地会话。
 
@@ -769,6 +789,8 @@ TUI 这一轮补了几处交互。转录里的 Markdown 块可以选中并复制
 
 自定义状态行再添三种能力（commit id: 110f06、15843299b、38e42cdb2）：空白保留、行内代码样式与纵向布局。Stop 钩子让回合继续时，"Working"指示一度消失，现在恢复（commit id: 32f77f）——回合其实还在跑，界面不能装作结束。TUI 断线重连失败后可以用 Ctrl+R 手动重试（commit id: 8e7576）。需要用户去网页完成登录的场景，确认框里直接给出 URL 操作指引（commit id: 2ee23c）。恢复 TUI 前先等前台终端所有权（commit id: 9ba0ce），Ghostty 通过 SSH 使用时 `COLORTERM` 缺失也能识别真彩色（commit id: 7f8dcb）。模型选择器用当前线程的提供方（commit id: 903869），composer 回合上报工作区类型（commit id: baf9b3）。
 
+TUI 又添了几处机制。`/diff` 能对照暂存区与 HEAD 显示已暂存的改动，并在子目录里运行时自动切到 worktree 根取全量 diff——只看当前目录会漏掉仓库其他位置的修改（commit id: aa433c、997204）。`/status` 汇总自定义提供方的配额与用量（commit id: a06761），`/model --speed` 按模型自己的速度档解释参数——速度档位是模型属性，全局写死会在换模型时失真（commit id: a183b4）。斜杠命令按最近 50 次使用频率排序（记录在 `slash_command_usage.json`），高频命令浮到菜单顶部（commit id: 949cdb）。对话宽度可以配置上限 `tui.max_conversation_width`（20-65535 列）——超宽终端里行宽拉满反而难读（commit id: 180591）。自定义状态行的读取加了节奏：输入变化后 300 毫秒防抖刷新、空闲时按 1 秒周期轮询、失败重试两次再放弃——既不让状态行滞后太久，也不为它空转打满（commit id: b5f14a）。
+
 ## 扩展机制
 
 Codex 的可扩展性体现在四个入口上：MCP 接入外部工具服务器（见"工具系统"）、技能、hooks、功能开关。
@@ -793,6 +815,8 @@ UI 插件的脚本运行时按同一思路收紧了边界（commit id: 2d1984）
 
 加载的并发与缓存各有一处。插件的文件系统与技能加载中相互独立的部分现在重叠执行，并发上限八个，结果按配置名顺序处理以保留重复 MCP 服务器的优先级与启动钩子警告的顺序（commit id: 7f6054）。仓库技能的发现此前即使没有任何 `.agents/skills` 目录也会反复发远程元数据请求；现在已验证的空结果可复用，并用文件系统监视盯着变化——Linux 执行器新增 `fs_watch_missing` 能力、`fs/watchMissing` 请求与 `fs/missingChanged` 通知，监视在后台注册、执行器确认覆盖后才复用空结果，复用键由文件系统、工作目录与项目根标记组成（commit id: 28cade）。
 
+扩展面这一轮补了几处。Agent 插件的清单可以显式声明 hooks（`extensions.com.openai.hooks`，commit id: f85a6e0）——插件自带钩子从"安装目录里碰巧有文件"变成清单契约的一部分，装了什么钩子一目了然。模型提示里的宿主技能路径可以压缩（`features.compress_skill_paths`，`codex-rs/features/src/lib.rs:2301`）：技能路径由别名与根目录可重建，提示词里保留压缩形态，模型按需展开——每条路径省下的字节乘以技能数量就是每回合的上下文开销（commit id: 75ed70f）；云端技能在提示里带上可读的显示名标签（commit id: 573bd1e）。`apply_patch` 命令被拦截转成补丁时也跑补丁钩子（commit id: 624fdee）——劫持路径此前绕过了钩子，"改文件"这件事换个入口就漏检。`codex exec` 隐藏插件与连接器的安装类工具（commit id: 586e656）；生效插件变化时技能列表跟着刷新（commit id: 5364d3a）。
+
 **功能开关有完整的生命周期。** `features` crate 维护一张集中式注册表：每个新功能都在这里登记，标注生命周期阶段（`Stage`）。开关从登记到退出，走的是一条单向的轨道：
 
 ```mermaid
@@ -808,6 +832,8 @@ stateDiagram-v2
 用户在配置文件的 `[features]` 节里开关某个功能，老格式的开关名由 `legacy.rs` 负责迁移。开关不是只进不出的：功能稳定后，开关本身会被逐步移除，把行为固化下来——worktree 与语音两个功能开关已整体废弃（commit id: bb64b8），代码删除开关检查、配置覆盖值被忽略并给出警告。功能开关把"代码发布"和"用户用上"拆成两件事：改对话基本节奏的功能、依赖外部条件的功能，先藏在开关后面灰度放量；出了问题按开关回退，不用重新发版。而阶段标记强制回答了每个开关的归宿问题，避免开关越积越多变成没人敢动的遗物。daemon（后台常驻进程，TUI 可以附着到它而不是内嵌运行核心）模式下的功能覆盖对比去掉了固定的允许名单：任何布尔功能覆盖都可用于 daemon，启动时把显式覆盖与 daemon 报告的设置逐项对比，已移除的功能忽略、未报告的视为关闭，只把不一致的项放进重启设置；不一致时即便允许回退内嵌模式也会弹出提示，让用户选择不带 daemon 运行、确认重启受管 daemon 或取消，自动启动不再未经确认持久化已启用的覆盖（commit id: 8196bc）。
 
 **配置系统**：配置文件是 `$CODEX_HOME/config.toml`（TOML 是一种"键 = 值"分节书写的文本配置格式，比 JSON 更适合人手写）。支持 profile（配置档案，多套配置按名切换，比如"公司项目"和"个人项目"各一套模型和审批设置）、权限档位（permission profile，把沙箱强度和审批策略打包成预设）。配置类型变了，就跑一个命令重新生成 JSON Schema（描述配置文件合法结构的规范），编辑器靠它做补全和校验。用户配置之上还有一层受管约束 `requirements.toml`（由管理方下发、用户配置不能越过的需求文件，比如可以让它忽略用户与项目层的 hook 配置、只允许受管 hook）；Windows 上它的位置可以通过注册表 `HKLM\SOFTWARE\Policies\OpenAI\Codex` 的 `RequirementsPath` 值（64 位视图）覆盖，要求绝对路径、相对值报错，读不到就用 ProgramData 下的默认位置（commit id: 18795f）。宿主环境也能把自己的指令与执行策略传给 Codex（2026-10-31，PR 58406）：宿主继承的指令走快照制，在目标端校验后才生效（`codex-rs/core/src/exec_policy/inheritance.rs:20-58`），写入目的地只限受管位置——宿主的东西不能伪装成用户或项目层配置；受管 `requirements` 的合并要求逐项相等，继承方声明 `preserves_managed_requirements` 才被接受，管理方下发的约束不会在传递链上被悄悄改写。
+
+**`-c/--config` 命令行覆盖走向退役，托管侧的提供方约束补齐。** `-c` 标记被标为 deprecated，只接受一份遗留键的白名单——值解析走冻结的键表，报错发生在专用旗标展开之前（`codex-rs/utils/cli/src/config_override.rs:22-38` 的标记与 `legacy_keys`、`:170` 附近的收集），新配置一律走专用旗标或 `config.toml`（commit id: 7aa5d4e、cf24cd5）；遗留用法的出现被计量上报（commit id: 5f5067）。受管要求新增 `allowed_model_providers`（`codex-rs/config/src/config_requirements.rs:180`）：管理员圈定允许哪些模型提供方，名单之外的选择被拒（commit id: 30df62）；`allow_local` 在会话初始化时强制执行（`config_requirements.rs:193` 的字段、`:285` 的 `local_allowed`）——受管环境说"本地 Codex 不可用"时，绕道启动不再被放行（commit id: 5885d5）；托管的允许名单也约束遗留的 sandboxPolicy 覆盖——旧的覆盖写法不能借道绕开受管沙箱约束（commit id: 434f7d）。功能开关侧，命令会话的世界状态更新改为可配置并回归 Stable（`codex-rs/features/src/lib.rs:2007`，commit id: 6c8094、33aab1）。
 
 **钩子失败有了逐处理器的策略**（commit id: a1afa1）。命令与 MCP 工具 hook 新增每个处理器的 `onFailure`，默认 `continue` 保持旧行为。`block` 只在同步且能施加控制效果的钩子上生效：失败的 `PreToolUse` 阻止工具执行，失败的 `PostToolUse` 扣留已执行工具的结果，`Stop` 失败则阻止完成并把原因作为续写提示；序列化失败同样按策略处理。executor 作用域的钩子只能异步执行，配置 `block` 时降级为 `continue` 并告警；该策略通过 `configRequirements/read` 暴露给客户端（`codex-rs/hooks/src/engine/mod.rs:212-225`、`:391-420`、`codex-rs/hooks/src/events/pre_tool_use.rs:299-330`）。"阻塞"在不同事件上的含义并不相同——阻止执行、扣留结果、阻止结束——所以每种事件的语义必须逐条说明，不能合成一句"钩子失败就拦截"。
 
@@ -849,6 +875,8 @@ macOS 的发布包要经过代码签名（code signing，用开发者的数字�
 
 用量与耗时又细了两层。持久化的 token 用量记录带上模型归属（commit id: b26c32）：`TokenUsageRecord` 新增可选 `model` 字段，完成与未完成的响应都记下当次采样选用的模型，压缩用量归给回合开始时选定的模型——同一回合中途换过模型，切换前后的用量才分得开，旧记录缺字段照常反序列化。采样前的开销单独计时（commit id: 9b64b4）：采样阶段开始时记录 `codex.turn.pre_sampling.duration_ms`，`is_first_sampling_request` 标签区分首次请求前的准备与后续请求之间累积的开销，工具阻塞与压缩不计入——回合总耗时里"采样之前在忙什么"从此有数。
 
+**回合里程碑有了专门的 crate。** `codex-rs/turn-milestones`（`codex-rs/turn-milestones/src/lib.rs:75` 的 `TurnMilestoneWatches`、`:91` 的 `ActiveMilestoneWatches`，经 `codex-rs/core-api/src/lib.rs:93` 对外暴露，commit id: 410b21）提供一次性的里程碑守望：宿主在回合开始前登记关注点，首个普通回合绑定这些守望，里程碑到达时同步回调观察者——回调必须迅速返回、异步工作自己排队。守望的里程碑有两类：第一段匹配的助手文本发布（commit id: c32c14），匹配的直接 Apps 工具开始（commit id: 487bb1）。"用户发问后多久看到第一个字""多久开始真正干活"这类端到端体验指标，从此在源头有原生测量点。配套两笔：回合里程碑接进关键路径快照（commit id: 936ac6）；首次采样之前各 world-state 贡献方的耗时单独出直方图 `codex.turn.first_sample.world_state_contributor_duration_ms`（`codex-rs/otel/src/events/session_telemetry.rs`，commit id: 1e4364）——首字延迟里有多少是上下文组装贡献的，能拆开看。daemon 启动失败按失败阶段与操作系统错误类别打标（`failure_stage`、`os_error_kind`，commit id: b6a538）。
+
 ## 特色模块
 
 ### code mode：把工具调用折叠成代码
@@ -883,6 +911,8 @@ gRPC 会话的打开失败也带上了类型（commit id: 064b2d）：新的 `Gr
 
 Code Mode 这一轮补了四件。动态工具客户端此前只能把 JSON 当文本塞进 `contentItems`，脚本要自己解析文本才能拿到字段；现在支持结构化的动态工具结果（commit id: ff146c），结果直接是可取用的字段。异步用户消息也能经 Code Mode 发送（commit id: 7a2402）——此前只有顶层工具调用这条路。图片生成可以延迟暴露（commit id: 37aeac，`features.defer_image_generation`）：代码模式经 `ALL_TOOLS` 发现图片工具，初始模型请求里不带它的定义。空闲的本机 code-mode 宿主五秒后回收（commit id: 714bc4）；`exec_command` 首批输出的收集耗时有了计量（commit id: 443086）。
 
+目录形态与签名保真又进一步。MCP 资源读取的结果在 Code Mode 里全量透传——资源内容经脚本中转时不再被截断，脚本拿到的是完整载荷（commit id: ec7088）。工具目录的 JSON Schema 组合可以单独开关（`features.code_mode_schema_composition`，`codex-rs/features/src/lib.rs:1513`）：签名组合保留约束子结构，脚本侧的类型信息不再因扁平化而丢失（commit id: 4b6746）；`ALL_TOOLS` 目录整体内联的形态可按模型覆盖（`code_mode_all_tools_schema`，`features/src/lib.rs:1507`，commit id: 202bb2）——有的模型读得懂整目录，有的更适合逐个暴露。延迟工具的命名空间可以只给名字提示（`omit_tool_namespace_descriptions`，`features/src/lib.rs:2001`）：1 KiB budget 里只放命名空间清单，描述全部省略——模型先知道"有哪些家族"，细节等真的要用再查（commit id: 902eb4）。增量工具更新启用时复用既有的 `functions.exec` 声明，目录的增量通道不再为不变的声明重复输出（commit id: ee3e35）。
+
 ### 语音与云端
 
 仓库里还有两条支线。实时语音会话（协议里的 `RealtimeConversationStart/Audio/Text` 等操作，配 `realtime-webrtc`、`voice-host` 等 crate）：用 WebRTC（浏览器和原生应用常用的实时音视频通信协议）建语音通道，说话就能指挥 Codex。一个容易被忽略但很实际的细节：语音用的 WebSocket 连接**遵守配置里设置的代理（proxy）策略**——如果用户为 HTTP 请求配了代理，语音通道的连接也走同一个代理，还能带上自定义的证书信任配置，保证"出口流量怎么走、信任什么证书"全系统一致，不在语音这条侧路上留例外。
@@ -910,6 +940,8 @@ Code Mode 这一轮补了四件。动态工具客户端此前只能把 JSON 当�
 云侧几笔：远程 exec-server 接受入站 Noise 连接（commit id: c1ed51）——此前执行器只能出站连会合中继，网络可达的 harness 现在可以直连，注册表授权照常把关；app-server 的 stdio 到 Unix 套接字中继挪进 Codex CLI（commit id: bb6b4b）；HTTP/2 隧道的数据及时刷给本地 TCP 写者（commit id: 1b8416）——缓冲滞留会卡住交互式隧道；云回复流反复断连后限制恢复次数（commit id: 1c2e4c），断连期间整回合可能被错过，回复流保持到历史刷新完成（commit id: f39fcc）；挡住 TUI 导航的云端 overview 刷新可取消（commit id: 2f7c5a）；网页搜索提供方的归属跨线程恢复保留（commit id: 06789c）——搜索 MCP 与原生搜索的引用跟各自的提供方绑定，恢复后不能漂移；无状态码的 bio 与 cyber 政策拒绝按终态错误处理（commit id: c5cff4），app-server v2 暴露 `bioPolicy` 错误码（commit id: 9f80bb）；设置与登录流程允许选择 Bedrock Runtime（commit id: 24e236，此前总选 Mantle）。
 
 云端回复的转录调和修了一处陈旧显示（commit id: 927451）：云端回合与条目的分页可能反映不同时间点，历史恢复出的回复可能仍未完成，最终文本到达时 TUI 转录会留下陈旧的前缀、或把最终回复排到中间的工具输出之后——现在放回正确位置。断线重连后的历史缺口有了自动修复（commit id: f7184a）：空闲的合格云端会话在 TUI 重连时自动带历史恢复，此前重新附着云端回复流可能在转录里留下缺口；排队的后续输入等 TUI 追上历史、并确认当前没有回合在执行之后才提交——输入比界面先走，结果会落在看不见的上下文里。
+
+**云端会话成了 CLI 的一等入口。** `codex --cloud` 直接在本机终端里打开交互式云端会话，`codex exec --cloud` 支持非交互的云端执行（`codex-rs/cli/src/main.rs:1080` 的入口校验、`codex-rs/exec/src/cli.rs:15` 的全局参数，commit id: 854e72、0fce23）——云端任务不再要先打开网页或子命令，本地与云端的入口语法统一；旧的独立子命令 `codex cloud` 与 `codex apply` 整体删除，命令面收敛到一个 `--cloud` 旗标（commit id: 21e643）。环境连接有了显式的退役动作（`codex-rs/exec-server/src/environment.rs:1038` 的 `retire_connection`）：断开的连接由环境统一收尾，并发的退役调用等同一次清理、重连需要新的环境实例（commit id: ad2073）；远端环境的断连按 reconnecting/offline 上报给模型（commit id: 92ed07）——执行器断了这件事模型应当知道，不然它还在对着一个死环境说话。Noise 握手与远端环境的供给重叠进行（commit id: 71f99f），握手失败按可重试断连处理（commit id: 338112）。
 
 ## 设计原则
 
@@ -981,3 +1013,4 @@ Code Mode 这一轮补了四件。动态工具客户端此前只能把 JSON 当�
 - 2026-11-30 基于 commit b2d747352 补充：Linux 沙箱符号链接别名绑定与合成挂载密封、Bubblewrap 查找前置策略解析、Windows 别名写授权抑制、审批取消即中断、重试共享审批逻辑、完成记录入历史、TUI 偏好配置层重载与 /diff 侧栏、Noise relay 每流缓冲（148 条提交）。
 - 2026-11-25 基于 commit b0b0852ee 补充：插件档案签名验证新 crate、Guardian 评审输入七笔、沙箱端口授权与 CA 绑定与重试决策、MCP 启动计时与按请求认证与加密上下文与 Unix 套接字、Code Mode 四笔、内存板走 app-server 与空闲子线程卸载、附加上下文基线入 world state、流式两笔、目录握手刷新、exec 审批不再被强设（96 条提交）。
 - 2026-12-01 基于 commit 6b599f7a8 补充：Guardian V3 影子评审与 hook_rewrote_input 强制同步评审、agent team 的 V2 运行时旗标与 V3 send_message worker 交互、service tier 意图保留与 ThreadStore read_session_meta 与 fork 边界借用计算、MCP 请求头辅助环境变量、TokenUsageRecord.model 归属与 pre_sampling 时延指标、技能安装的显式提示、语音断线重连历史恢复、登录向导转正与 Bedrock Runtime、TUI 状态行 icon/list 元素与 /status 交互模态（52 条提交）。
+- 2026-12-05 基于 commit 396cf6b0d 补充：Guardian housekeeper 批次机制与评审输入扩展与自动审批默认、V3 worker 交付协议（stop_agent 与显式 send_message）、多环境显式定向与环境别名、消息板容量放宽与全量导出、MCP 发现回退收拢与连接凭据三档与出站钩子与会话级审批存储、Code Mode 目录形态四笔、`-c/--config` 弃用与托管提供方约束、`codex --cloud` 一等入口与环境连接退役、exec server stdio-mux、BackendThreads 状态收拢、turn-milestones crate、托管网关 OAuth 与 JWT bearer 授予与 installation ID 头、插件 hooks 声明与技能路径压缩、线程预备创建与计划性睡眠免 turn_aborted、/diff 暂存对比与斜杠命令按使用排序等（305 条提交）。
