@@ -4,11 +4,11 @@
 |---|---|
 | 协议 | MIT |
 | 主语言 | TypeScript |
-| 笔记基准 | commit `841f76d3c5`（2026-11-30） |
+| 笔记基准 | commit `da0d984253`（2026-12-07） |
 
 DeepSeek Harness（简称 dsh）是 DeepSeek 官方开源的 agent harness：一套让 AI 智能体（agent）真正"跑起来"的完整支撑系统，管的是模型怎么被调用、工具怎么被执行、对话怎么被记录、危险动作怎么被拦截。它用 TypeScript 写成，是一个 monorepo（一个仓库里装很多独立发布的小包），`packages/` 目录下有近 300 个功能包、几十万行代码，底层构建在自带的插件框架 Cordis 之上。它目前处于 developer preview 阶段（跟进到 0.2.2-alpha 版本线），官方明说会有破坏性变更。它最大的标签是 **everything-is-a-plugin（一切皆插件）**：框架里没有写死的核心，连模型适配、工具注册、对话记录、智能体循环本身都是插件，理论上每一个都能被配置换掉。
 
-这份笔记按问题组织，不按 dsh 的开发时间线：每个问题讲清它现在是怎么解的、为什么这么解、代价是什么。讲法上，每个特性都把"一次调用、一次启动、一次恢复"从头走到尾。项目演进过程放在文末修订记录里。笔记起于官方 0.1.6-alpha.2（commit `ddefc45fbc`，2026-09-21），跟进到 commit `841f76d3c5`（2026-11-30）。
+这份笔记按问题组织，不按 dsh 的开发时间线：每个问题讲清它现在是怎么解的、为什么这么解、代价是什么。讲法上，每个特性都把"一次调用、一次启动、一次恢复"从头走到尾。项目演进过程放在文末修订记录里。笔记起于官方 0.1.6-alpha.2（commit `ddefc45fbc`，2026-09-21），跟进到 commit `da0d984253`（2026-12-07）。
 
 ## 它要解决什么问题
 
@@ -124,6 +124,8 @@ flowchart TD
 
 隐含的原则是：**"要留给以后查的"和"正在发生、要实时响应的"必须分开存储、分开传播**。混在一起，系统很快就分不清哪些是要留档的事实、哪些是转瞬即逝的现场。
 
+这个区间长出了一整块新子系统：**IM 接入**（即时消息平台接入，实验包）。底座在 `vendor/im`：Adapter/Mode 抽象、流式发送与编辑、重试与幂等语义，配上 Lark、QQ、Telegram 三个适配器；`dsh-im` 提供平台无关的宿主——存已接收消息、跑消息瀑布、托管会话、带持久化回执地发消息，模型侧挂 `im_read`/`im_send` 等工具；`im-markdown` 注册 `<markdown>` 元素让同一段模型输出在各平台按各自方言序列化；`im-session-commands` 提供 `/stop`、`/clear`、`/new`、`/status`、`/compact` 等透传命令。架构随后收敛为**运行时 bots**（commit id: 77cd986a32 等）：平台插件注册"怎么运行一个 bot"，`im-connector` 存 bot 记录与密钥（QQ、飞书都靠扫码绑定），每个启用的 bot 向 `ctx.im.sources.provide` 提供自己的准入规则与派发会话，插件页随时增删（`packages/experimental/im/src/index.ts:1-7` 的契约、`im-connector/src/index.ts:85`）。代价写实：每条平台请求都有传输超时，媒体抓取只允许已准入的 URL 并受字节与 DNS 截止时间约束。Telegram 侧另有一个 MTProto 适配器（`vendor/im/adapter-telegram`，基于 mtcute 库）：支持 bot 与用户两种身份、相册、inline keyboard、草稿与编辑两种流式驱动、跨数据中心下载，授权密钥作为凭据持久化、更新游标与 peer 缓存放在可重建的存储域——但它目前只在树里、没有任何 bundle 装配它（提交时的挂载行在后续架构重构中被移除），Telegram 平台尚未接入运行时 bots 注册。Client（浏览器端）插件的运行环境也分了层（commit id: f5d022c58e 等 12 处）：常驻插件包可以申请脚本隔离的执行环境——同源 iframe 实现（`IFrameScriptRealm`，`packages/client/script-realm-iframe/src/client/iframe.ts:1,13`）给每个包一个隔离的全局环境、同时共享普通对象引用，脚本放置在加载时决定并固定到页面重载为止；包根复用 `./client` 类型的地方强制走 `/client` 子路径，脚本工具做静态检查；新增 document portal 与 viewport hooks 让业务插件拿文档级挂载点，选择加入的包样式挂到既有 slot 根上做作用域隔离；客户端整体升到 React 19。桌面端发布渠道收敛成一套明确的规则（commit id: 4418bd1ba0 等 12 处）：设置迁移到 v1 格式，未解锁的渠道锁死 stable（选择器要连点五次版本号才显示），公开 develop 渠道默认走 development feed，打包渠道与发布目标渠道解耦，生产发布自动化为 nightly-only；新增 `ctx.remoteConfig` 只读远程配置服务——后台拉取固定配置端点、版本化存储域缓存、支持订阅配置变化、拒绝的快照在刷新时重建（`packages/boot/remote-config/src/index.ts:1,25-27`）。桌面媒体的帧通道铺了底座（commit id: 5cff6056ba 等 6 处）：`ctx.sharedTexture` 让 Host 进程向呈现宿主提交 GPU 支持帧的独占声明（带支持能力检查与拒绝原因、同一纹理的导入跨帧复用），`frameForwarding` 在其上提供通道语义——生产者开通道、渲染器应用 viewport 并跟随通道状态；Office 预览已用这条帧通道把文档页送进渲染器。语音两个实验包随后上架：read-aloud 把回复按句子/子句切段（UTF-16 单元上限 100、强弱停顿标记）逐段合成朗读，读到一半停止不提交后续段，bundle 详情里可选音色试听（`packages/experimental/read-aloud/src/segments.ts:1-4`）；语音输入新增 DeepSeek 云端识别器——录音送 `/v1/tools/asr`、经 `ctx.deepseekAuth` 认证、登录后可用（`packages/experimental/speech-to-text-deepseek/src/index.ts:2,25`）。
+
 ## 主轴：没有写死的核心，一切皆插件
 
 上面这些机制拼起来，就是 dsh 对"框架写死"这个问题的完整回答，值得把因果链串一遍。
@@ -165,7 +167,7 @@ flowchart TD
     CANCEL["cancel 带原因（用户 / 父级 / 钩子 / 销毁）<br/>记进 turn/end 事件"] -.-> STOP
 ```
 
-分两级的理由是**拦截点可以精确到步**。"工具执行前先过审批"插在 `tools/pre-execute` 就行，不用碰循环本身；"模型请求出错后决定要不要重试"有专门的 `agent/request-error`。粒度切细了，扩展点才能又多又稳。模型请求经 `llm-pi-ai` 包走 pi 项目的统一模型 API（pi-ai）发出，适配层支持 pi-ai 的会话级提示词更新与工具更新——会话中途的提示词与工具变更按 pi-ai 的语义传下去；请求头也有挂载点（2026-10-31 合并，（commit id: a05a0d）、d54475a681）：waterfall 事件 `llm-pi-ai/request-headers`（`packages/llm/llm-pi-ai/src/index.ts:99`）让插件在每次推理请求发出前准备头部，监听器只能改请求自有的头、改完必须调 `next()` 传下去；harness 的归属头（attribution，告诉模型服务"这是哪个应用发起的"）在所有监听器之后强制覆盖——插件的头可以加，身份不能冒；监听器抛出的 TypeError 细节与非 Error 值替换为安全指引后才对用户可见，错误细节不当作泄密通道。借标准适配层的实际好处在这：上游协议演进，下游跟着升级就行。
+分两级的理由是**拦截点可以精确到步**。"工具执行前先过审批"插在 `tools/pre-execute` 就行，不用碰循环本身；"模型请求出错后决定要不要重试"有专门的 `agent/request-error`。粒度切细了，扩展点才能又多又稳。模型请求经 `llm-pi-ai` 包走 pi 项目的统一模型 API（pi-ai）发出，适配层支持 pi-ai 的会话级提示词更新与工具更新——会话中途的提示词与工具变更按 pi-ai 的语义传下去；请求头也有挂载点（2026-10-31 合并，（commit id: a05a0d）、d54475a681）：waterfall 事件 `llm-pi-ai/request-headers`（`packages/llm/llm-pi-ai/src/index.ts:99`）让插件在每次推理请求发出前准备头部，监听器只能改请求自有的头、改完必须调 `next()` 传下去；harness 的归属头（attribution，告诉模型服务"这是哪个应用发起的"）在所有监听器之后强制覆盖——插件的头可以加，身份不能冒；监听器抛出的 TypeError 细节与非 Error 值替换为安全指引后才对用户可见，错误细节不当作泄密通道。借标准适配层的实际好处在这：上游协议演进，下游跟着升级就行。回合的驱动侧随后多了一个持久收件箱的认领恢复（commit id: 85bd14a72c 等）：重启后把"已认领、未派发"的用户消息找回来（`packages/core/agent-loop/src/inbox.ts` 的收件箱投影、`agent.ts:400` 的 returnClaims），回合结算没有落袋时归还认领——排队消息不再因为一次重启凭空消失。时间的读取也统一包进 `<system-reminder>` 帧注入（`packages/context/time-context/src/index.ts:220`），与 todo 过期提醒走同一套注入通道。
 
 ### Agent 句柄与收件箱
 
@@ -209,11 +211,11 @@ flowchart TD
 
 想给所有工具统一加一道检查，写一个插件挂上事件即可，不用逐个改工具。
 
-两个实用设计。工具可以声明自己是"并发安全"的：模型一次发出多个工具调用时，声明安全的调用可以并行执行，没声明的独占执行；正式名单包括 glob、grep、job_list、list_agents、list_subagent_models、schedule_list、schedule_view、team_task_list、team_task_get、cordis_inspect_list、cordis_inspect_query 与三个 MCP 资源工具——它们只读状态、不改父会话，兄弟调用允许重叠（commit id: 270e7c）。`ToolRestriction` 允许一个作用域对自己继承来的工具做 allow/deny 过滤（给 subagent 裁剪工具时用），而被作用域自己注册的工具不受过滤影响——裁剪别人的，不裁自己的。
+两个实用设计。工具可以声明自己是"并发安全"的：模型一次发出多个工具调用时，声明安全的调用可以并行执行，没声明的独占执行；正式名单包括 glob、grep、job_list、list_agents、list_subagent_models、schedule_list、schedule_view、team_task_list、team_task_get、cordis_inspect_list、cordis_inspect_query 与三个 MCP 资源工具——它们只读状态、不改父会话，兄弟调用允许重叠（commit id: 270e7c）。`ToolRestriction` 允许一个作用域对自己继承来的工具做 allow/deny 过滤（给 subagent 裁剪工具时用），而被作用域自己注册的工具不受过滤影响——裁剪别人的，不裁自己的。工具调用随后带上了执行环境（commit id: f4a6cb3993 等 6 处）：`ToolDefinition` 新增 `environment` 声明——不声明表示只能本地跑，指错环境直接以 `ENVIRONMENT_UNSUPPORTED` 失败；`bound` 表示在每次调用目标的环境里跑、从调用的 `exec.environment` 读句柄（`run_code` 就声明为 bound）；`explicit` 与 `independent` 不接受环境目标。环境注册表派生的工具副本用 `origin` 指回源定义，`resolveEnvironment` 在策略检查之前解析调用的目标机器与工作目录（`packages/core/tools/src/contracts.ts:122,190`）。实验包 `dsh-environment` 把工具体拆成守护进程侧输入输出与宿主侧状态变更两半，经具名环境与协议版本协商通信、支持 local 与 SSH 两种传输；`dsh-tool-environment` 再提供 switch/parameter/prefix 三种环境选择风格，`change_host` 工具记录会话级选择（默认关）。
 
 ### 带码的错误
 
-无效的工具参数从此按可重试失败处理（commit id: 1cb8a4，PR 9396）：适配器把无效工具参数报为 `INVALID_TOOL_ARGUMENTS` 码化失败——模型传错参数时，上层重试与错误统计看到的是同一类可重试信号，脱离各适配器自行判定。todo 工具提醒 agent 调和过期的任务清单（commit id: 88e9fa）：任务列表与实际进度脱节时提醒更新，避免清单变成摆设；重复的 subagent 与 job 等待不再反复提醒（commit id: 9195 附近的修正）。
+无效的工具参数从此按可重试失败处理（commit id: 1cb8a4，PR 9396）：适配器把无效工具参数报为 `INVALID_TOOL_ARGUMENTS` 码化失败——模型传错参数时，上层重试与错误统计看到的是同一类可重试信号，脱离各适配器自行判定。todo 工具提醒 agent 调和过期的任务清单（commit id: 88e9fa）：任务列表与实际进度脱节时提醒更新，避免清单变成摆设；重复的 subagent 与 job 等待不再反复提醒（commit id: 9195 附近的修正）。模型适配层这一轮也有几处定形（commit id: b7fdfb6ab4 等 12 处）：pi-ai 统一后端升到 1.8.0，失败分类改为按 pi-ai 上报的响应错误判定，Gemini 的 MALFORMED_RESPONSE 不再默认重试（`packages/llm/llm-pi-ai/package.json:56`）；DeepSeek 推理请求开始带归因头——`x-deepseek-harness-session-type: subagent` 与 `x-deepseek-harness-subagent-parent-session-id` 经插件注册的扩展点统一加注、路由凭据排在其后（`packages/session/session-log-deepseek/src/index.ts:212-218`），会话日志上传同时收窄为只发 deepseek.com 与显式列出的自定义端点（`:220-226`）；推理档位的 `off` 不再带 harness 自定义含义、改为跟随提供方语义，UI 选择器隐藏 off，Gemini 路由补上 xhigh 档。
 
 工具的失败有一套统一语言：**带码的错误**。它取代了早期"一条裸消息、靠字符串猜原因"的失败形态，各子系统的失败收进类型化的 HarnessError，每个错误带机器可读的码与稳定名字（commit id: 5393d6、2c45f0d705、255c58d8b0、09bb00b640、d015886ce6、98e08f2fa2、4929e5fe64、e327098b9e、91a9ca82e5、6b3023d888 等）。各子系统的码与异常类型：技能工具的无效名字、未知技能、不供模型调用分别报 SKILL_INVALID_NAME / SKILL_NOT_FOUND / SKILL_NOT_MODEL_INVOCABLE，注册表校验失败报 SKILL_INVALID_DEFINITION，宿主读 SKILL.md 失败报 SKILL_READ_FAILED 并把系统错误作为 cause；create_worktree 报 WorktreeError；plugin-manager 的锁超时带码；plugin_market 只声明自己产出的码；mod 工具无人应答报 ModUnansweredError；钩子的拒绝与阻断记 HookError 码；CUA 驱动调用失败报 CuaDriverError；run_code 与 PTC 运行时失败带码；SubagentError 收成闭集的码、不再复用。
 
@@ -233,7 +235,7 @@ dsh 还支持 PTC 模式（programmatic tool calling，程序化工具调用）�
 
 persistent-in-memory 档的正式形态是 **scoped REPL**（`replScoped: true`，（commit id: 793ce7））。每次调用作为一个独立的 VM Script 在同一个保留 context 里执行，但每个程序从早前程序留下的顶层绑定的**副本**开始——后到的程序可以用任何关键字重新声明早前的名字，而早前的函数与仍在运行的代码保持自己持有的值，互不牵连。结果、顶层 await、错误与异步失败沿用既有 REPL 求值器；模块只经动态 `import()` 加载、以环境第一个程序所在目录为基准。指引把规则讲成程序的世界观（commit id: 3e1e50）：每个 `run_code` 调用在自己的顶层作用域运行一个程序，顶层声明与收到的名字是复制、引用不共享，程序要么使用复制的名字要么重新声明它；块级 var 不鼓励——它会改变后续程序复制到哪个值；失败的程序保留早前的值；import 基准固定在环境第一个程序，`process.cwd()` 跟随每个程序。
 
-程序的呈现有固定形态：每个程序是首个目录下的隐藏文件（commit id: 5a398a），保留的绑定名不许占用（commit id: 968ea6）；程序输出可以用 `Harness.inspect` 选取、检查值以无损 JSON 渲染、嵌套图像经自定义检查收集（commit id: c1783e、b877eb6118、0191dbb0cf）；工具结果也能以它们的渲染文本进入检查（commit id: 500dcf）——模型看到过什么样的渲染，检查就拿什么样的文本。控制协议版本为 3。运行时只留 Node 一条线：Python PTC 支持与实验性 Python 运行时整体移除（commit id: 656533、d1cf1dede1），README 与指引同步收敛。
+程序的呈现有固定形态：每个程序是首个目录下的隐藏文件（commit id: 5a398a），保留的绑定名不许占用（commit id: 968ea6）；程序输出可以用 `Harness.inspect` 选取、检查值以无损 JSON 渲染、嵌套图像经自定义检查收集（commit id: c1783e、b877eb6118、0191dbb0cf）；工具结果也能以它们的渲染文本进入检查（commit id: 500dcf）——模型看到过什么样的渲染，检查就拿什么样的文本。控制协议版本为 3。运行时只留 Node 一条线：Python PTC 支持与实验性 Python 运行时整体移除（commit id: 656533、d1cf1dede1），README 与指引同步收敛。保留环境的状态丢失也学会了主动说话（commit id: aa8992196b 等 12 处）：持久 PTC 环境（persistent-in-memory 的 run_code worker）失效时，运行时基类发出 `ptc-runtime/state-lost` 事件（`packages/ptc-runtime/ptc-runtime/src/index.ts:124-126` 的 `reportStateLoss`），PTC 工具注册层监听它，把对应 Agent 的程序状态标记为 pending，并在下一个可送达的模型步骤注入一条 `<system-reminder>`——告诉模型该入口的环境已重置，要重建变量与对象句柄、先核对文件和已完成的外部动作再重复工作（`packages/core/tool-registry-ptc/src/ptc.ts:225-227` 的监听、`:242-249` 的提醒文本）。提醒只在工具结果里给指引、跨提供方重载保持 pending、写进会话前不持久化，仅对保留状态的持久 PTC 生效；shell 侧配套上报新鲜的持久 Bash/PowerShell 状态，工作区切换会退役旧 worker 并释放保留环境。
 
 ### 联网搜索工具
 
@@ -245,7 +247,7 @@ MCP 服务器由设置驱动的管理器管理（commit id: 6acca4、6719b28294�
 
 状态有聚合视图（`list()` 与 `mcp-manager/status` 事件），终态失败用 `restart()` 手动恢复，`probe()` 可以不动活集单独试一个条目。插件也能注册服务器并经远程通道管理（commit id: 6719b2）。MCP 的授权是 OAuth 一整套（commit id: 7d3567、b8d8b3b06c）：授权授予与被动刷新挂在 mcp-client（`packages/mcp/mcp-client/src/oauth.ts`），授权的发起、取消与登出经 `mcp-manager` 可操作。每个 agent 有按需工具加载（commit id: 7e1035）：每个服务器一个加载器，模型用到时才把该服务器的工具注册进来，目录无需一次全量铺开。
 
-官方插件提供了两个样板（2026-11-19）：Notion 插件经 `ctx.mcpServers.register()` 为插件的生命周期注册 Notion 的托管 MCP 服务器（OAuth 接入），配一句固定的系统提示词句指名这个集成；工具默认按需加载，每个 agent 看到的是一份工具索引（commit id: 230c5f）。Linear 插件同一形态：托管服务器挂在共享管理器下（服务器名 `linear`、OAuth 凭据键 `mcp-client/linear`）、插件提供命名指引；两个插件的账号都经共享的连接器账号注册表面展示、注册动作归 Host（commit id: 4f1a8b、6ab1a6、fcbe0615b5、96381fc888）——账号的展示与生命周期收在一处（Linear 插件早期由 ui-mcp-account 显示在插件页）。
+官方插件提供了两个样板（2026-11-19）：Notion 插件经 `ctx.mcpServers.register()` 为插件的生命周期注册 Notion 的托管 MCP 服务器（OAuth 接入），配一句固定的系统提示词句指名这个集成；工具默认按需加载，每个 agent 看到的是一份工具索引（commit id: 230c5f）。Linear 插件同一形态：托管服务器挂在共享管理器下（服务器名 `linear`、OAuth 凭据键 `mcp-client/linear`）、插件提供命名指引；两个插件的账号都经共享的连接器账号注册表面展示、注册动作归 Host（commit id: 4f1a8b、6ab1a6、fcbe0615b5、96381fc888）——账号的展示与生命周期收在一处（Linear 插件早期由 ui-mcp-account 显示在插件页）。管理器随后补了两块（commit id: 720075b06e 等 12 处）：SDK profile 挂载管理器后可以请求**启动等待**——每个客户端可要求等首批 MCP 服务器的首次连接尝试结束（`startupWaitMs`，管理器侧提供"无服务器处于首次连接尝试"的等待原语，`packages/mcp/mcp-manager/src/index.ts:238-242`、`packages/sdk/server/src/index.ts:30,43`），等待溢出会关闭运行时并明确报错；断连的过期连接保留到重连延迟结束，会话被服务器拒掉的调用在重连后重发。实验的 Connectors 标签页集中官方连接器：品牌图标、已装列表开关、从卡片安装、缺账号时推荐连接器卡片，DingTalk、腾讯会议、Linear 先后上架；自定义 MCP 服务器以 profile patch 的 MCP 行持久化，可增删改并按连接器行样式渲染；`dsh-mcp-account` 让连接器插件注册 OAuth 服务器、在插件页展示账号并走管理器的授权/登出/重启。
 
 ### 工作目录与沙箱边界
 
@@ -261,7 +263,7 @@ MCP 服务器由设置驱动的管理器管理（commit id: 6acca4、6719b28294�
 
 多文件修改有专用的 `apply_patch` 工具（2026-10-31 合并，PR 6747）：模型无需逐个调 read/write，提交一份 Codex 风格的补丁文本（参数名 `input` 也与 Codex 一致），一次描述对多个文件的增删改。执行分三个阶段：先解析补丁；再做整包预检——语法、改动块与目标文件的匹配、缺失文件一起查，任何一项不过就整包拒绝、一个字节都不写入（`packages/fs/tool-fs/src/apply-patch.ts:17` 的系统提示词把这条契约直接讲给模型："once applying starts, operations run in order, stop at the first failure, and are not rolled back"）；预检通过后按序提交，中途失败即停、不回滚——所以提示词同时要求模型在重试前重读受影响的文件。
 
-要不要默认装，由部署决定：`packages/fs/tool-fs/src/index.ts:53` 的 schema 默认与 `packages/bundle/base/cordis.patch.yml:300` 里 dsh-base 组合的行都是关闭，把它交给模型是部署的显式动作——按自己的审批与回滚能力定。文件观察策略（fs-observation-policy，改前必读、写入带版本核对）同样默认关闭——write、edit 与 apply_patch 在所有 profile 下无条件变更，该包归为可选产品包；写入与编辑的指引不把观察策略说成默认，apply_patch 的指引要求足够的 hunk（补丁改动块）上下文。
+要不要默认装，由部署决定：`packages/fs/tool-fs/src/index.ts:53` 的 schema 默认与 `packages/bundle/base/cordis.patch.yml:300` 里 dsh-base 组合的行都是关闭，把它交给模型是部署的显式动作——按自己的审批与回滚能力定。文件观察策略（fs-observation-policy，改前必读、写入带版本核对）同样默认关闭——write、edit 与 apply_patch 在所有 profile 下无条件变更，该包归为可选产品包；写入与编辑的指引不把观察策略说成默认，apply_patch 的指引要求足够的 hunk（补丁改动块）上下文。工具面随后又动了三处（commit id: e0c79d0cd1 等 8 处）：`apply_patch` 进入 dsh-base、标准预设、ptc/cordis 预设与 PTC overlay，注册开关默认跟随 `edit` 的值（`packages/fs/tool-fs/src/index.ts:39`），工具说明写明"跨文件或分离区域的修改优先 apply_patch"；fs 层支持精确字节写入并用于暂存 IM 附件。Office 工具整体更名为 `document_render`/`document_convert`/`document_recalculate`（`packages/document/tool-document/src/index.ts:184,213,228`），office-kit 给 PDF 加了 Poppler 渲染器并排在 LibreOffice 之前（Poppler 只渲染 PDF，缺可执行文件时报 unavailable），LibreOffice Kit 升到 0.2.4 并按 glibc 选引擎。
 
 工具提供的是能力，不是默认行为。
 
@@ -312,7 +314,7 @@ flowchart TD
 
 ### Computer Use：操作电脑的授权与控制
 
-**让 agent 操作电脑（Computer Use）时，授权分两层。** 实验性的 Computer Use 组合包（`packages/experimental/cua-bundle`，（commit id: 6ae9ce）；macOS 与 Windows 各有原生提供方）让 PTC 会话经生成的 SDK 与 `run_code` 调用 `cua` 控制桌面应用。它默认关闭，关闭时不准备本机组件、不注册 CUA 工具、不加模型指引；显式启用只做只读的系统权限检查、可能启动 helper，但不打开系统授权弹窗，权限页提供系统申请入口、设置跳转与自动检测，并经可选的系统查询显示 macOS 报告的责任应用（commit id: aa786c、36ec182e33）。第一层是系统权限，第二层是**按应用的用户同意**：任务访问某个应用之前要单独问用户，应用授权保存在按 profile 隔离的存储域中，会话授权跨回合、连接、dsh 重启与 Computer Use 启停保留、只在原对话中生效，同一页面可以撤销（commit id: 980293、9199e1a795）；持久同意可按可执行文件路径记录，macOS 上按应用的 bundle identifier 共享（commit id: f63da6、d3f054c45b）。关闭组合包会卸载提供方、从 agent 作用域撤回 CUA 工具，执行器配置、新会话默认值与已保存的授权保留（`cua-bundle/README.zh.md`）。
+**让 agent 操作电脑（Computer Use）时，授权分两层。** 实验性的 Computer Use 组合包（`packages/experimental/cua-bundle`，（commit id: 6ae9ce）；macOS 与 Windows 各有原生提供方）让 PTC 会话经生成的 SDK 与 `run_code` 调用 `cua` 控制桌面应用。它默认关闭，关闭时不准备本机组件、不注册 CUA 工具、不加模型指引；显式启用只做只读的系统权限检查、可能启动 helper，但不打开系统授权弹窗，权限页提供系统申请入口、设置跳转与自动检测，并经可选的系统查询显示 macOS 报告的责任应用（commit id: aa786c、36ec182e33）。第一层是系统权限，第二层是**按应用的用户同意**：任务访问某个应用之前要单独问用户，应用授权保存在按 profile 隔离的存储域中，会话授权跨回合、连接、dsh 重启与 Computer Use 启停保留、只在原对话中生效，同一页面可以撤销（commit id: 980293、9199e1a795）；持久同意可按可执行文件路径记录，macOS 上按应用的 bundle identifier 共享（commit id: f63da6、d3f054c45b）。关闭组合包会卸载提供方、从 agent 作用域撤回 CUA 工具，执行器配置、新会话默认值与已保存的授权保留（`cua-bundle/README.zh.md`）。授权面随后伸到了系统输入这一层（commit id: f0f39fc3fb 等 12 处）：配置新增 `blockSystemInput` 与 `requireSystemInputApproval`（默认 true，`packages/experimental/cua/src/config.ts:38-40`）——请求系统级鼠标键盘默认阻断，用户可在设置里显式允许、或在运行时批准；系统提示词把动作按干扰程度分成四档（系统输入 > 抢前台焦点 > 后台还原窗口 > 完全后台，`guidance.ts:12-23`），要求模型先选干扰最低的方案；审批持续到会话结束，子代理一律不允许请求系统输入。macOS 侧为 show/activate/useSystemInput 三类动作配置"输入静默间隔"（`cua-macos/src/input-gap.ts:11-16`）：派发前确认桌面输入已停手并设准入截止时间，用户接管时取消进行中的手势。Windows 侧的 .NET helper 支持前台 SendInput 与后台 PostMessage 窗口消息（不抢焦点），已打进 Desktop 安装包与 npm 发布物（`cua-windows/native/entry/Input.cs:32,182`）。
 
 **没有 preset 的 agent 也有代码工具**（commit id: 8ab885）：preset 注册表是提供方的可选依赖——挂 preset 的 agent 拿裸 `cua`，其余一律拿 `cua_run_code`（早先不挂 preset 的组合如 SDK、headless、ACP 连代码工具都没有），注册表装载与卸载时逐个活 agent 重算工具形态。`cua_run_code` 不限于 PTC 模式、是常驻代码工具（commit id: b9966a），观察输出按执行模式分别说明（commit id: 7d57aa）。
 
@@ -328,7 +330,7 @@ macOS 的键盘输入支持单次 `run_code` 执行内按住物理键（commit i
 
 最近活动提示解决"窗口在我上次看之后变过"（`packages/experimental/cua-macos/src/recent-activity.ts:32` 的 `watchWindowActivity`）：每次成功读取窗口时登记观察时间，在 `agent/pre-step` 最前面挂处理器，用登记过的窗口 ID 与观察时间调原生 `takeWindowActivity`，原生返回每个窗口的活动来源（`agent` 或 `external-input`）与距今秒数；确实有活动才在本次 step 前追加一条提醒，说明是另一代理还是用户/自动程序、在哪个窗口、多少秒前，以及"你的操作可能受到影响"（commit id: 6b6421）。提示的注入位置是下一个模型步骤之前（早先的形态是随工具返回附带），模型在决策前就看到变化；同一活动去重、默认回看10秒、系统睡眠时间计入活动年龄（commit id: d9f2e9、30c5b14a1c、b20dbfd8c3）。提示只覆盖代理实际读过的窗口，不泄露无关桌面内容；Windows 侧没有等价的活动监听，文档里记了这个缺口。
 
-动作模式的查询也走原生侧（commit id: f5e2c7）：macOS 把 `AXAction`、参数类型与说明编码成 schema（`packages/experimental/cua-macos/native/Sources/CuaNative/ActionSchema.swift:4`），Windows 的 `PatternActions.cs` 同步生成，模型可以按元素查询"这个控件支持哪些动作、参数是什么"，不必按固定动作表猜。工具说明按调用方式分流：原始协议指引只给直接调用 `cua` 的调用方，`cua_run_code` 程序看不到重复内容。
+动作模式的查询也走原生侧（commit id: f5e2c7）：macOS 把 `AXAction`、参数类型与说明编码成 schema（`packages/experimental/cua-macos/native/Sources/CuaNative/ActionSchema.swift:4`），Windows 的 `PatternActions.cs` 同步生成，模型可以按元素查询"这个控件支持哪些动作、参数是什么"，不必按固定动作表猜。工具说明按调用方式分流：原始协议指引只给直接调用 `cua` 的调用方，`cua_run_code` 程序看不到重复内容。观测侧随后加了增量读取（commit id: e6b57d369f 等 12 处）：`getAccessibilityTree` 可选差异输出，macOS 原生端把可访问性树的变化渲染成带编号的插入与删除区间（`packages/experimental/cua-macos/native/Sources/CuaNative/AXTreeDifference.swift`），编号树跨读取重建有序结构、focus 元数据单独暴露；Windows 侧订阅 UI Automation 变更通知并给差分设数量上限。会话界面把每条 `cua` 调用渲染成动作行：本地化的动作标签加图标（光标/键盘/截图/窗口分组）、人类可读的按键与坐标记法、展开可见捕获截图，run_code 子调用折叠（`packages/experimental/cua/src/client/actions/ActionRow.tsx`）；目标名投影这个子特性曾上线又被撤掉（commit id: b02aa983da），以不带它为准。应用面统一了发现记录与身份、新增 `app.launch`、空查询列出全部应用；macOS 侧接入了 Stage Manager 堆叠识别、最小化窗口的后台还原与键盘焦点归还。
 
 ### 远程访问与调用身份
 
@@ -344,7 +346,7 @@ dsh 可以从别的设备连进来用（远程访问），权限与身份有两�
 
 登录邀请是二维码里的随机32字节 token、放在 fragment，服务端只存摘要，一次只保留一张待用邀请，重新生成会替换旧邀请（`login-tickets.ts:22`）。浏览器配对是进程内有界的请求表（`pairing-requests.ts:35`）：浏览器本地生成身份与密钥，请求带码与 secret，服务端限制有效期、并发数、创建间隔与轮询间隔，批准后返回可重复读取的 Cookie，拒绝、取消、过期各有状态。多端口部署还有一处现实问题（commit id: 50fde0）：浏览器会把同一 hostname 的 Cookie 发给所有端口，每个 `dsh web` 端口各写一个30天 Cookie，约70个端口后请求头超过 16 KiB、Node 直接返回 431；根令牌交换成功时顺带过期其他 authority 的生成名 Cookie，只留最近签发的16个。
 
-会话日志的校验是独立的纯函数（commit id: e25df0）：新增 `packages/core/session/src/validation.ts`，`checkSessionLog` 按构造函数原来的顺序检查头部、种子事件 envelope、surface 准入与继承切点，`validateSessionLog` 让导入器、会话查询与格式目录不必构造一个丢弃的 `Session` 就能校验日志，`buildSessionHeader` 单独构造新会话头。错误文本与检查顺序保持不变；代价是构造函数与校验函数必须长期保持同一顺序，两边由测试对照约束。
+会话日志的校验是独立的纯函数（commit id: e25df0）：新增 `packages/core/session/src/validation.ts`，`checkSessionLog` 按构造函数原来的顺序检查头部、种子事件 envelope、surface 准入与继承切点，`validateSessionLog` 让导入器、会话查询与格式目录不必构造一个丢弃的 `Session` 就能校验日志，`buildSessionHeader` 单独构造新会话头。错误文本与检查顺序保持不变；代价是构造函数与校验函数必须长期保持同一顺序，两边由测试对照约束。沙箱策略随后认得了链接工作树（commit id: 9734c86e62 等）：`sandbox-policy-git` 插件为在链接 worktree（git worktree，同一仓库的多份检出）里工作的会话注册共享 Git 目录的可写根授权——授权跟随会话当前目录、从不持久化，绑定到目录与 Agent，并拒绝会话可写的指针文件；resume/clear/compact 之后授权保持。消息里的 `@` 菜单可以引用插件（commit id: 44cf4df49c 等）：被引用的插件以带包名与标签的消息源进入上下文，由解析器在被引用的步骤按当时 profile 读取（`packages/boot/plugin-manager/src/plugin-reference.ts:25,34,43`），列表读取失败降级为该引用自身的错误、整个步骤不失败，profile 读不出被引用插件时步骤照常运行。
 
 SDK 侧有两件配套：`agent/disposed` 记录原因，整个运行时关闭、SDK 服务器关闭、只卸载 Agent loop 三种情况分开报告，运行时关闭时附上关闭前最后观察到的进程事件（`packages/sdk/server/src/server.ts:232`）——客户端要能分清"会话被主动结束"与"整个进程退出"，否则给不出正确的重试策略。`session/prompt` 与 `session/query` 接受可选的 `timeZone`，只接受 `UTC` 或合法的 IANA 区域名，非法值直接抛错（`:343`）；时区按每条用户输入单独上报，因为同一个会话可能跨时区使用。
 
@@ -382,7 +384,7 @@ flowchart LR
 
 **存储格式与崩溃安全。** 日志可以写成 JSONL 文件（每行一个 JSON 事件，可选 zstd 压缩），带版本号（`session.v1.jsonl`）。已提交的文件永不重命名、永不改写；升级格式时，新文件在旧文件旁边"独占式"发布，读写两端各走一条相邻版本的迁移链。崩溃后重启，程序能认出"写了一半的尾巴"并按规则修复。原子写入配的**锁**也做了崩溃安全：锁记录里存持有进程的 PID、主机名和一个随机串（nonce，一次性随机标识），进程异常退出（Ctrl-C、崩溃、收尾时取消的安装）往往来不及删锁，后到的写入者不再无限等下去——发现"本主机的锁记录 + 进程存活检查确认持有者已不存在"，就通过一个专门的接管标记文件认领锁、重读确认后接管，旧版本留下的只有 PID 的锁记录也照样接管；空记录、不完整记录、别的主机的记录、持有者还活着的记录则继续等待。崩溃留下的锁从"要人工删"变成"自动交给活着的写入者"。
 
-存储后端有第二条线：**SQLite 持久化（opt-in）**（2026-11-18）。JSONL 之外，会话可以存进一个 SQLite 库——事件按帧（frame）编码，每帧是压缩过的一批行（`packages/session/session-persistence-sqlite/src/frame.ts:43`），压缩算法按配置选择、读取时并发解码（commit id: ddd185、cc93a902a0，`packages/session/session-persistence-sqlite/src/persistence.ts:25`）。两种格式共存，切换是显式动作：默认仍是 JSONL，要用 SQLite 由部署自己开（commit id: b467fa）；这个后端曾一度设为默认打开并自动导入旧的 JSONL 会话（commit id: a3c870），现已收回。
+存储后端有第二条线：**SQLite 持久化（opt-in）**（2026-11-18）。JSONL 之外，会话可以存进一个 SQLite 库。存储层随后整体重构过一次（commit id: cbc6457226 等）：早期的"每帧一批行"布局被**每事件一行**取代——事件信封的成员各自成列，大块内容以 JSON 或 Zstandard 帧入列，段（segment）用整数 id 配 segment_paths 表管理；一个"追加事务内合并短帧"的性能优化先合入又被撤掉（commit id: 6fd18391a2），行式布局整体取代了帧布局，最终形态以行式为准。model/tool 调用与压缩的派生表在事件事务内同步写入，缺失或版本变化时重建；schema 升到版本 2/3 且旧版本打不开（升级不可逆）。会话实现同期拆成三个包：`dsh-session-data` 定义会话数据（头、继承截断、事件日志加写句柄）与抽象服务，`dsh-session-store` 持有实现，`dsh-session-data-persisted` 提供持久化；Agent 循环改经抽象服务创建与恢复会话（新增按已有数据建会话的入口），读状态走投影的 apply 函数，fork 支持按包含 seq 切事件。两种格式共存，切换是显式动作：默认仍是 JSONL，要用 SQLite 由部署自己开（commit id: b467fa）；这个后端曾一度设为默认打开并自动导入旧的 JSONL 会话（commit id: a3c870），现已收回。
 
 会话与工作区的列举是只读工具（commit id: c41f0d）：`list_workspace` 与 `list_session`（`packages/session-query/tool-session-list/src/index.ts:26`、`:51`）让模型不动写入路径就能看清有哪些工作区、哪些会话。并发写入的成本压了下来（commit id: 9340e5、55e96102ec）：并发的追加批次排队合进一次组提交（单组事件上限 `COMMIT_GROUP_MAX_EVENTS = 1024`），一个检查点每组付一次提交与 fsync，按写者各付一次；每次提交之后让出一次事件循环——否则逐步检查点的写者整条追加路径都运行在已结算的 Promise 与同步事务上，计时器、等其他写者的调用方与界面全部跟着挨饿。存储的增长有了两条排水道（commit id: 9d2a72）：闲置的 SQLite 会话按 `coldAfterDays`（默认 30 天）归档进冷存储，v2 到 v3 的升级保留派生视图、冷恢复的竞态加固；存储支持按需压缩（`compactStorage` 内部于 SQLite 持久化包），冷段里不可读的跳过，取消的暖条目被清理、写租约下复检冷状态。
 
@@ -421,7 +423,7 @@ sequenceDiagram
 
 关键的细节在于**锁的释放放在整个操作的最后**：先记 `start`，再做摘要、写摘要、替换表面历史，全部完成后才记 `end`。这样如果程序中途崩溃，日志里留下的是"有一个 `start` 但没有配对的 `end`"——一眼就能看出这次压缩没做完。反过来，如果把 `end` 提前写，崩溃时就会留下"压缩已完成"的假记录，而摘要其实没写完整。宁可留下清晰的半途记录，也不要伪造完成。
 
-摘要怎么进对话？它不是单独存一份，而是作为一条 `user/message` 事件写入，附带一个"替换历史"的操作（`surfaceOp: { op: 'replace', startSeq, endSeq }`），把摘要顶替掉选定的旧内容。压缩后的摘要依然以事件的形式存在于日志里，和事件溯源体系一致——原始内容也没丢，还在日志深处，只是不再进入模型上下文。摘要发给谁有明确的准绳（commit id: 9ebb02）：一个溢出的请求也会先提交请求头，所以溢出恢复、`/compact` 与下一次换模型检查，曾把摘要请求发给**刚刚拒绝过这份历史**的那个模型——注定再次溢出；没有显式配置摘要模型时，用最新一条 assistant 消息的路由（从 token 计量既有的测量锚点读取）。每条 assistant 消息来源的 provider 与 model 由一个 host 专用投影记录（commit id: 77e491）。
+摘要怎么进对话？它不是单独存一份，而是作为一条 `user/message` 事件写入，附带一个"替换历史"的操作（`surfaceOp: { op: 'replace', startSeq, endSeq }`），把摘要顶替掉选定的旧内容。压缩后的摘要依然以事件的形式存在于日志里，和事件溯源体系一致——原始内容也没丢，还在日志深处，只是不再进入模型上下文。摘要发给谁有明确的准绳（commit id: 9ebb02）：一个溢出的请求也会先提交请求头，所以溢出恢复、`/compact` 与下一次换模型检查，曾把摘要请求发给**刚刚拒绝过这份历史**的那个模型——注定再次溢出；没有显式配置摘要模型时，用最新一条 assistant 消息的路由（从 token 计量既有的测量锚点读取）。每条 assistant 消息来源的 provider 与 model 由一个 host 专用投影记录（commit id: 77e491）。摘要的指令随后瘦了身（commit id: c845a21250）：检查点指令从固定的八节 Markdown 结构（主请求、文件与代码、错误与修复等）简化为一段四要点的交接摘要提示——进度与决策、约束与偏好、待办、关键数据（`packages/compaction/compaction-basic/src/summarizer.ts:36` 的新指令文本），README 与实现同步；八节模板试图让摘要有固定骨架，实际效果是模型把无关内容也填进每节，四要点把"接手的人需要什么"作为唯一标准。
 
 ### 第三方 CLI 连接器
 
@@ -461,7 +463,7 @@ dsh 的核心没有记忆系统。按"没有写死的核心，一切皆插件"�
 
 subagent 是一个 agent 把部分工作派给另一个更小的 agent 的机制。dsh 把它也做成一个可选能力，而且和 Bash 那种"只能有一个执行者"的能力不同——**subagent 允许多个提供方按名字共存**。官方自带六个后端：进程内派生（spawn）、进程内 fork（subagent 继承父对话历史的副本）、ACP 协议、以及对接 Codex、Claude Code、DSH SDK 三个外部产品。同一个程序里可以同时挂"自己引擎派生"和"调用外部工具"两种后端，按名字选用。
 
-执行 subagent 的模型有了统一入口：Plugins 页可以选默认 Subagent 模型（commit id: 315d12），选择器与说明对齐、目录随选择刷新——默认模型此前散在各提供方配置里，页面上没有总开关。
+执行 subagent 的模型有了统一入口：Plugins 页可以选默认 Subagent 模型（commit id: 315d12），选择器与说明对齐、目录随选择刷新——默认模型此前散在各提供方配置里，页面上没有总开关。模型的持久化随后做实了（commit id: 219a05fe0d 等 7 处）：子代理的模型选择从描述符里挪出来持久化存储，冷启动（维护恢复）与 Web 的可续接子代理都能选模型，`subagent.selectModel`/`selectModelByUser` 走远端校验、LLM 服务不可用时报 `MODEL_UNAVAILABLE`，选择结果有已确认与未确认两种持久化结局。本地子代理因错误终止或被用户停止时，父会话的结算通知带上 `SubagentResult.diagnostic`（取自记录的回合结束原因，`packages/subagent/subagent/src/index.ts:427,565-567`），父模型不再靠猜孩子为什么停了。
 
 这个子系统有三条突出设计：
 
@@ -520,7 +522,7 @@ Forge 面板的主线是**评审线程**（commit id: 256e1a、b02529e520）。�
 
 写入侧：`writeReview` 覆盖回复、解决、评论的编辑与删除、查看者的 pending review（待提交的整批评审）；GitHub 在一条查询里核对 head 与既有 pending review，然后从 stdin 发出一条 GraphQL mutation 且从不重试——pending review 存在时拒绝立刻回复（GitHub 会把它并进那批评审）。面板把这套读写接成界面：在变更视图上叠加评审线程（commit id: a39bca）、回复/解决/编辑线程与提交 pending review（commit id: b1aa94）、按解决状态过滤线程（commit id: b07f93）、从文件头部的未解决计数逐条走线程（commit id: 4a6e0e）、被接受的变更公开宣布并指名 merge base（commit id: 1c21aa）；已看标记（viewed）经提供方读写、面板按卡片概览行动作（commit id: 0a4b8d、a71553a3fd、f5fd6ed8f9）；仓库可以在 .gitattributes 里声明评审分层（commit id: 0e9712）。
 
-面板也开放了扩展点：Client 插件可以注册过滤 lens、标注与插槽（commit id: 0692b8、b60e5985ab），未确认的写入有报告、概览动作加护栏（commit id: ef22fb）。线程读取的缓存按 head 与更新时间记键、reviewRefreshMs 后重读——解决一条线程不会移动 PR 的 updatedAt，这一层缓存自恰地处理了这点（commit id: 256e1a）。评审的提供方还有 GitLab（commit id: cb44a3）：合并请求可以读取、评审与绑定，面板的线程与动作对 GitLab 的 merge request 同样成立。
+面板也开放了扩展点：Client 插件可以注册过滤 lens、标注与插槽（commit id: 0692b8、b60e5985ab），未确认的写入有报告、概览动作加护栏（commit id: ef22fb）。线程读取的缓存按 head 与更新时间记键、reviewRefreshMs 后重读——解决一条线程不会移动 PR 的 updatedAt，这一层缓存自恰地处理了这点（commit id: 256e1a）。评审的提供方还有 GitLab（commit id: cb44a3）：合并请求可以读取、评审与绑定，面板的线程与动作对 GitLab 的 merge request 同样成立。评审线随后加深了几步（commit id: 4955f3a631 等 12 处）：change request 获得规范身份（`forge:host/owner/name#n` 小写化，`packages/experimental/forge/src/keys.ts:12-14`）与活动流——评论、commit 列表可读，从活动行直接评论或打开 commit diff，并声明自动合并。本地改动视图支持按文件 stage、unstage、restore：新的 `forgePanel.localWrite` 远端在会话沙箱策略下执行 Git，拒绝改动与读时不一致的文件，staging/unstaging 返回索引树供通知里的 Undo 还原，restore 需要确认（`packages/deliverables/workspace-changes/src/git.ts`）；分支比较默认拿另一分支与当前会话自己的 HEAD 比；git 命令超时从 30 秒收紧到 3 秒；GitHub/GitLab 的主机地址可在插件页编辑。
 
 ### 定时自动化任务
 
@@ -577,4 +579,5 @@ Forge 面板的主线是**评审线程**（commit id: 256e1a、b02529e520）。�
 - 2026-11-18 基于 commit ca33fd6843 补充：会话存储新增 SQLite 后端、曾改默认打开并导入旧 JSONL、list_workspace 、会话工作区根、PTC 工具结果以渲染文本进入检查、MCP OAuth 授予、被动刷新、DeepSeek 请求认证服务 ctx.deepseekAu…、委托任务归属发送者等（519 条提交）。
 - 2026-11-19 基于 commit 2e39e70496 补充：Notion 插件经共享 MCP 管理器注册托管服务器、工作区根成统一读数横切、CUA 鼠标窗口级按键、SQLite 组提交、Forge 评审页、客户端页面全局配置改经 synced plugin Conf…、DeepSeek 模型对话默认 Messages 搜索、桌面端操作历史保留轮转前任段等（139 条提交）。
 - 2026-11-30 基于 commit 841f76d3c5 补充：SQLite 闲置会话归档与按需压缩、Subagent 默认模型选择、较弱沙箱权限请求为 no-op、无效工具参数报可重试码、todo 过期清单提醒、Client 包动态插件与 office 预览与视频帧转发（1150 条提交，revert 15 笔不计）。
+- 2026-12-07 基于 commit da0d984253 补充：IM 子系统整体成形（vendor/im 引擎与 dsh-im 宿主与运行时 bots，Telegram MTProto 适配器在树未接线）、SQLite 行式存储重构与会话三包拆分（每帧一批行布局被取代）、CUA 系统输入授权与观测增量读取、工具执行环境声明与 dsh-environment、PTC 保留环境状态丢失提醒、Client iframe Realm 与 React 19、Forge change request 活动流与本地 staging、pi-ai 1.8.0 与 x-dsh 归因头与 effort 语义跟随提供方、MCP 启动等待与 Connectors 标签页、子代理模型持久化与停止诊断、inbox 认领恢复与压缩指令四要点化、apply_patch 进默认预设与 document_* 更名、shared texture 帧通道、read-aloud 与云端 ASR、sandbox-policy-git 与 @ 插件引用（1887 条提交；追加事务合并短帧一笔被撤按行式最终态计，CUA 目标名投影一笔被撤不计）。
 - 2026-11-23 基于 commit 4b399c39a6 补充：系统提示词改为显式分节、工具三段 pipeline、会话日志校验拆成纯函数、图片压缩目标、CUA 持握输入、远程浏览器认证、连接器插件体系七十八处、跨会话消息八处等（550 条提交）。
