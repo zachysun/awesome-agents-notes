@@ -4,13 +4,13 @@
 |---|---|
 | 协议 | MIT |
 | 主语言 | TypeScript |
-| 笔记基准 | commit `4fdfbe4`（2026-11-24） |
+| 笔记基准 | commit `6f73c2d`（2026-12-05） |
 
 Supermemory 自我定位是"State-of-the-art memory and context engine for AI"（`README.md:10`），GitHub star 约 3.1 万，在记忆类项目里排前四。它卖两件事：记忆（从用户数据里形成可复用的用户画像和事实）和上下文（把相关内容压缩后注入模型上下文），README 里给出的指标是 "95% Recall@15 with a 99.4% context reduction"（`README.md:32-33`）。
 
 读这份笔记前必须知道一个事实：**记忆引擎本体不在这个仓库里**。官方自托管文档写明："The SDKs and other components in the public repository are open source; the downloadable self-hosted server binary is built from a separate, non-public codebase"（`apps/docs/self-hosting/overview.mdx:20`）。仓库里开源的是三样东西：MCP（Model Context Protocol，模型接外部工具的标准协议）服务端全套源码（`apps/mcp`）、面向各 AI 框架的接入胶水（`packages/tools`）、引擎数据模型的类型镜像（`packages/validation`），外加一套非常细致的官方文档（`apps/docs`）。这决定了这篇笔记的读法：它一半讲代码，一半讲"从接口契约和数据模型反推引擎的设计判断"，每个论断会注明证据来自代码还是文档。
 
-这份笔记按问题组织，不按 supermemory 的开发时间线：每个问题讲清 supermemory 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `a619e27`（2026-10-29），跟进到 commit `4fdfbe4`（2026-11-24）。
+这份笔记按问题组织，不按 supermemory 的开发时间线：每个问题讲清 supermemory 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `a619e27`（2026-10-29），跟进到 commit `6f73c2d`（2026-12-05）。
 
 ## 它要解决什么问题
 
@@ -55,6 +55,8 @@ Bun + Turbo 管理的 monorepo（`package.json:16` 用 Bun，不用 npm/pnpm）�
 
 这条图谱读取通道现在有了面向自建前端的开箱封装（PR 1919）：memory-graph 组件包 0.3.0 附带 `fetchMemoryGraph`，在你的服务端执行，跟随 cursor 至多 20 页拉完整个 namespace 的图（`MAX_PAGES`，`packages/memory-graph/src/server.ts:23,35-73`），API key 只留在服务端；`graphPageToDocuments`（`packages/memory-graph/src/graph-page.ts:9-61`）做与 MCP 工具同样的折叠。组件新增 `endpoint` prop，直接向你提供的路由 POST 取数，返回文档数组或原始图页都能渲染（`packages/memory-graph/src/components/memory-graph.tsx:93-113`）。
 
+MCP 的 search_memory 工具与检索 API 同语义：一次查询同时返回命中的记忆与命中的文档段落（PR 1953）。两类命中出自同一个搜索响应，按返回项带 `memory` 还是 `chunk` 字段分拣（`apps/mcp/src/server/client/index.ts:312-329`）；记忆条目封顶 10 条、段落封顶 5 条、单段截到 2000 字符、相似度阈值 0.6（常量 `client/index.ts:27-30`）。文本回复里段落始终列出，结构化的 `passages` 字段只在调用方传 `includeStructuredPassages` 时附带（`apps/mcp/src/server/tools/search-memory.ts:26-30`，拼装在 `:87`）。工具描述给宿主定了一条使用规则：只有记忆条目带可遗忘的记忆 ID，段落没有——要按段落里的内容遗忘事实，得先在同空间用 list_memories 找到对应记忆再调 forget_memory（`search-memory.ts:40-44`）。
+
 开源代码里最有学习价值的是 `packages/tools` 的 `withSupermemory` 中间件——"带记忆的对话"完整流程，六步：
 
 ```mermaid
@@ -93,7 +95,7 @@ Python 侧的两个 SDK 沿用同一套语义，各自的框架约束带来不�
 
 ## 隔离与多租户
 
-隔离主键是 namespace（v3/v4 时代叫 containerTag）：它在 API 里是 URL 路径的一段（`/ns/{namespace}/...`），一次请求只碰一个 namespace（文档证据，`apps/docs/concepts/container-tags.mdx:98-109`）。隔离强度值得注意：**每个 namespace 一个独立向量索引**，"no shared index to filter through, which is why isolation is strict rather than best-effort"（`:64`）——不是共享索引加过滤条件，而是物理分开，过滤永不跨界（`apps/docs/concepts/multi-tenancy.mdx:14-22`）。namespace 支持冒号分层（`org:acme:user:john`，`:74-94`），权限密钥可以限定不能跨 namespace（`how-it-works.mdx:164`）。MCP 侧的会话状态存在 Durable Object（Cloudflare 的有状态对象存储）里，按"组织 + 用户"键控（`apps/mcp/src/server/space-state.ts:1-27`）。
+隔离主键是 namespace（v3/v4 时代叫 containerTag）：它在 API 里是 URL 路径的一段（`/ns/{namespace}/...`），一次请求只碰一个 namespace（文档证据，`apps/docs/concepts/container-tags.mdx:98-109`）。隔离强度值得注意：**每个 namespace 一个独立向量索引**，"no shared index to filter through, which is why isolation is strict rather than best-effort"（`:64`）——不是共享索引加过滤条件，而是物理分开，过滤永不跨界（`apps/docs/concepts/multi-tenancy.mdx:14-22`）。namespace 支持冒号分层（`org:acme:user:john`，`:74-94`），权限密钥可以限定不能跨 namespace（`how-it-works.mdx:164`）。MCP 侧的会话状态存在 Durable Object（Cloudflare 的有状态对象存储）里，按"组织 + 用户"键控（`apps/mcp/src/server/space-state.ts:1-27`）。Python 侧两个 SDK 的隔离参数也统一成了 namespace：Pipecat 与 Agent Framework SDK 接受 `namespace` 参数，Pipecat 的旧名 `container_tag` 保留为弃用别名、首次使用发出 DeprecationWarning（PR 1959，`packages/pipecat-sdk-python/src/supermemory_pipecat/service.py:274,303`；Agent Framework 从连接配置读 namespace，`packages/agent-framework-python/src/supermemory_agent_framework/middleware.py:256`）。
 
 ## 持久化与恢复
 
@@ -101,11 +103,13 @@ Python 侧的两个 SDK 沿用同一套语义，各自的框架约束带来不�
 
 ## 扩展机制
 
-- **MCP**：`apps/mcp` 全套源码，工具覆盖增删查遗忘，按 namespace 隔离。
+- **MCP**：`apps/mcp` 全套源码，工具覆盖增删查遗忘，按 namespace 隔离；工具按危险程度分四组标注——只读、破坏性、追加、设置（`apps/mcp/src/server/tools/annotations.ts:2-29`）。保存类操作（add_memory、save_memory、prepare-file-upload）标为非破坏的追加组，宿主端不会再把普通保存当危险操作要求确认（PR 1949）；forget_memory 保持破坏性标注（`annotations.ts:9-14`）。
 - **框架中间件**：`packages/tools` 五个入口，接入即得完整的记忆对话流程。
 - **Claude 记忆桥**：`claude-memory.ts` 把 Claude 原生 memory tool 的文件操作映射成 Supermemory 文档——路径强制 `/memories/` 前缀、文件名用 `cm_` 前缀可逆编码成文档 id（`packages/tools/src/claude-memory.ts:63-98`）。一个"把别人家的记忆接口翻译到自己引擎上"的干净范例。
 - **Connectors**：Google Drive、Gmail、Notion、GitHub 等 7 种数据源接入，OAuth（开放授权协议）凭证存 Connection 模型（文档证据，`apps/docs/connectors/overview.mdx:7-12`）。
 - **SMFS**（实验性）：把记忆容器挂载成文件系统，`grep` 默认变成语义检索（文档证据，`apps/docs/smfs/overview.mdx:5-27`）。
+
+OAuth 令牌进入 MCP 服务端还要过一道授权状态检查：验完签名后，服务端向 API 的 `/session` 端点确认这个令牌的授权（grant，一次 OAuth 授权赋予的访问资格）仍有效；只有响应带 `grant_revoked` 代码的 401 才判定为撤销——API 自身查询失败也返回裸 401，不能据此拒绝（`apps/mcp/src/server/auth/index.ts:176-204`，PR 1955）。检查结果按令牌的 SHA-256 摘要缓存，令牌本身不落缓存：有效确认 60 秒内复用、缓存上限 1000 条（`auth/index.ts:150,156`，`rememberGrant` 在 `:206-213`）；撤销判定对该令牌永久生效（`settleGrantCheck`，`:216-241`）。有效确认超过 5 分钟未复核即作废，检查暂时得不到答案时抛 `TransientAuthError` 拒绝本次请求（`:151`，`isGrantActive` 在 `:260-299`）——检查链路的取舍是"不放行未知状态的令牌"，代价是授权服务抖动时会拒绝本可通过的请求。同一令牌的并发请求共享一次检查、靠轮询缓存等结果，直接等待对方的 Promise 会让 Worker 卡住（`:259` 注释原话）。
 
 ## 可观测性与评估
 
@@ -138,3 +142,4 @@ Python 侧的两个 SDK 沿用同一套语义，各自的框架约束带来不�
 - 2026-11-22 基于 commit `aad4a06`（`@supermemory/tools` 3.2.0）补充：三个包装器共用轮次记忆（`shared/turn-memory.ts`）以保住模型服务商的提示词缓存——按"用户消息文本 + 前一条助手回复指纹"冻结每轮检索结果、画像每会话只取一次后原样重发、注入只替换 SDK 自己写的块，首条用户消息变化即视为新会话清空缓存，检索 3 秒上限超时返回空记忆（PR 1906）。补入"检索与注入"节，并把 `addMemory` 持久化开关与三种模式的引用行号一并核对更新。
 - 2026-11-23 基于 commit `fa2af93` 补充：同一套轮次记忆语义移植到 Python 侧两个 SDK——`supermemory-openai-sdk` 的历史裁剪按键回映射、并发重复请求不覆盖首块、同步客户端召回跑独立线程事件循环、回写零重试且不占模型调用时间（PR 1913）；`supermemory-pipecat-sdk` 的 `inject_mode` 默认走缓存安全的 `user` 形态、检索结果渲染绝对日期、清理等待上限 `storage_drain_timeout`，并记下语音到语音模型只读开场上下文的硬限制（PR 1915）。补入"检索与注入"节；"仓库怎么分工"节补列五个 Python 包的实际位置。
 - 2026-11-25 基于 commit `4fdfbe4` 补充：memory-graph 组件包 0.3.0 附带服务端取图助手 `fetchMemoryGraph`——跟随 cursor 至多 20 页拉完整个 namespace 的图、API key 不出服务端，配套 `graphPageToDocuments` 折叠与组件 `endpoint` prop（PR 1919），补入"检索与注入"节。
+- 2026-12-06 基于 commit `6f73c2d`（窗口含 PR 1953/1949/1955/1959）补充：MCP 的 search_memory 工具改为混合返回记忆与文档段落（记忆封顶 10 条、段落封顶 5 条、单段 2000 字符，段落不带可遗忘的记忆 ID，PR 1953），补入"检索与注入"节；工具标注按危险程度分四组、保存类操作改为非破坏的追加组（PR 1949）与 OAuth 令牌的授权撤销检查（`/session` 端点确认 grant 未被撤销、摘要缓存 60 秒、检查无答案即拒绝，PR 1955），补入"扩展机制"节；Pipecat 与 Agent Framework 两个 Python SDK 隔离参数统一为 namespace、`container_tag` 改为弃用别名（PR 1959），补入"隔离与多租户"节。

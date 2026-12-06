@@ -4,13 +4,13 @@
 |---|---|
 | 协议 | Apache-2.0 |
 | 主语言 | Python |
-| 笔记基准 | commit `c8a094375`（2026-11-18，v1.6.10） |
+| 笔记基准 | commit `351fc3274`（2026-12-04，v1.6.12） |
 
 Cognee 自我定位是"AI memory platform"（AI 记忆平台，`README.md:42`）：把文档、代码、对话这些原始数据加工成一张知识图谱加一套向量索引，agent 用自然语言查它，它同时用图的结构和向量的语义两种方式回答。GitHub star 约 3.3 万。知识图谱（knowledge graph）是用"节点 + 关系边"来存知识的数据结构——"张三"是一个节点，"张三 —任职于→ 某公司"是一条边；相比向量检索只能按语义相似度找文本，图谱能回答多跳关系问题（"张三的同事的负责人是谁"）。
 
 和 mem0（从对话里抽事实）不同，cognee 的输入面更宽：文档、代码仓库、结构化数据（数据库表）都在它的加工范围内，近期的开发重心也在"结构化数据入图"上。另一个差异：cognee 可以完全本地运行，不配任何 API key 也能用本地模型完成抽取（`README.md:44`）。
 
-这份笔记按问题组织，不按 cognee 的开发时间线：每个问题讲清 cognee 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `525b1d1`（2026-10-29），跟进到 commit `c8a094375`（2026-11-18）。
+这份笔记按问题组织，不按 cognee 的开发时间线：每个问题讲清 cognee 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `525b1d1`（2026-10-29），跟进到 commit `351fc3274`（2026-12-04）。
 
 ## 它要解决什么问题
 
@@ -42,7 +42,7 @@ cognee 的切入点是把"存原始数据"和"存知识"分开：原始数据先
 
 ## 模型接入
 
-LLM（Large Language Model，大语言模型）调用统一走 litellm（一个把各家大模型 API 包装成统一接口的库），入口是 `LLMGateway`（`cognee/infrastructure/llm/LLMGateway.py`），配置是 pydantic 的 `LLMConfig`（`cognee/infrastructure/llm/config.py:74`）：提供商默认 openai，模型默认 `openai/gpt-5.6-luna`（`config.py:109-110`），支持 openai/anthropic/gemini/ollama/mistral/bedrock 等。结构化输出（让模型按指定 JSON 格式返回）默认用 litellm 原生框架，可切换 BAML（`config.py:101,152-153`）。
+LLM（Large Language Model，大语言模型）调用统一走 litellm（一个把各家大模型 API 包装成统一接口的库），入口是 `LLMGateway`（`cognee/infrastructure/llm/LLMGateway.py`），配置是 pydantic 的 `LLMConfig`（`cognee/infrastructure/llm/config.py:74`）：提供商默认 openai，模型默认 `openai/gpt-6-luna`（`config.py:109-110`），支持 openai/anthropic/gemini/ollama/mistral/bedrock 等。`LLM_ENDPOINT` 对 Anthropic 也生效：此前该变量被 anthropic 适配器忽略，代理或网关部署的请求会直连官方端点，现在构造客户端时传入（`structured_output_framework/litellm_instructor/llm/anthropic/adapter.py:54`，`get_llm_client.py:177`，提交 4a778c475）。模型调用有两层节流：RPM 限速器限制单位时间内启动的请求数，提供商报告限流时自动开启（`auto_rate_limit` 默认开，`config.py:183`）；`LLM_MAX_CONCURRENT_REQUESTS` 限制同时在途的请求数——按"事件循环 + 模型"分槽位信号量，路由到同一模型的阶段共享同一份槽位，RPM 限速排在取槽位之前，不让任务占着稀缺槽位空等令牌桶；默认 0 即不限制，对所有提供商都要显式设置（`config.py:180`，信号量与获取顺序在 `cognee/shared/rate_limiting.py:49-91`，提交 c413ac03b、5d59b0830）。结构化输出（让模型按指定 JSON 格式返回）默认用 litellm 原生框架，可切换 BAML（`config.py:107,152-153`）。
 
 嵌入配置单独一套（`cognee/infrastructure/databases/vector/embeddings/config.py:93`），有个贴心行为：没配 API key 时回退到本地的 fastembed 模型（默认本地模型是 bge-small，同文件 `:29-40`）。配合抽取侧的降级——cognify 的 `extractor` 参数默认 `auto`，解析规则是有可用的 LLM key 走大模型抽实体，没有就用本地 GLiNER 演示模型（解析调用在 `cognify.py:384`）——cognee 可以全程无 key、全 CPU 运行，这是"Runs locally for free"卖点的实际支撑。
 
@@ -122,7 +122,7 @@ cognee 有一套完整的权限模型：用户、租户（tenant）、角色、�
 
 ## 持久化与恢复
 
-原始文件存文件层（本地或 S3，`cognee/infrastructure/files/storage/`）；元数据和状态存 SQLite（或 Postgres）；数据库结构变更由 alembic 迁移管理，add 和 cognify 前强制先跑迁移（`add.py:320-322`）。管道崩溃后的恢复路径：数据项级状态槽让重跑自动跳过已完成的项；原始数据一直在文件层，任何一步加工损坏都可以从"重新 cognify"恢复，不用重新上传。会话缓存可选 SQLite/Redis 等（`cognee/infrastructure/databases/cache/config.py:10-22`）。
+原始文件存文件层（本地、S3 或 Azure Blob：`STORAGE_BACKEND=azure` 加 `STORAGE_BUCKET_NAME` 指向容器即可，远端协议登记在 `remote_storage.py:14`，提交 01c3a0c30）。数据库落点有一条硬约束：图、向量、关系三类引擎的工厂在创建引擎时检查数据库位置，落在对象存储上的位置只允许 LanceDB 与服务端数据库（postgres、pgvector、neo4j），其余一律抛 `DatabaseOnObjectStoreError`（允许名单在 `check_database_location.py:8`，检查在 `:11-18`；三个工厂的调用点 `create_relational_engine.py:55`、`get_graph_engine.py:451,497`、`create_vector_engine.py:155`）。这条约束的由来：SQLite 和 Ladybug 这类嵌入式数据库打不开对象存储路径，此前的实现是整库文件先下载到本地、管道结束后再传回去，多进程同时写互相覆盖、删除或上传失败会丢写入——项目方没有继续加固这条同步通道，而是直接移除了本地拷贝（提交 01c3a0c30，破坏性变更：系统根目录在对象存储上的存量部署要换用 Postgres 与 Neo4j，或把系统根目录挪回本地、只把数据目录留在桶上，桶里的旧 SQLite/Ladybug 文件可下载进新的本地根目录）。元数据和状态存 SQLite（或 Postgres）；数据库结构变更由 alembic 迁移管理，add 和 cognify 前强制先跑迁移（`add.py:396-398`，`cognify.py:802-804`）。管道崩溃后的恢复路径：数据项级状态槽让重跑自动跳过已完成的项；原始数据一直在文件层，任何一步加工损坏都可以从"重新 cognify"恢复，不用重新上传。会话缓存可选 SQLite/Redis 等（`cognee/infrastructure/databases/cache/config.py:10-22`）。
 
 ## 扩展机制
 
@@ -135,7 +135,7 @@ cognee 有一套完整的权限模型：用户、租户（tenant）、角色、�
 
 遥测是自建的 HTTP 上报（不是常见的第三方分析服务），事件批量发到项目方的收集端点（`cognee/shared/utils.py:23`），身份用 API key 加盐派生的伪匿名 id（盐与迭代参数在 `utils.py:27-29`），敏感属性有清洗表（`:131`）。另有 OpenTelemetry 风格的 span 层（`cognee/modules/observability`），在 add/cognify/search 三个入口埋点（span 名 `memory.store`/`memory.process`/`memory.retrieve`）。在 span 层之上还有一层可选的 LLM 调用捕获：`LLM_CALL_CAPTURE_ENABLED=true` 开启（默认关），每次模型调用记录成一条结构化记录、异步写进本地 JSONL 文件，带所处的管道阶段（抽取/摘要/问答）与调用方标签；捕获只服务于观测，捕获环节失败只记日志、绝不影响它描述的那次模型调用（`cognee/modules/observability/llm_calls/__init__.py:1-11`）。
 
-评测框架内置在 `cognee/eval_framework/`：语料构建 → 问答 → 评分 → 面板四步，接 DeepEval 评分引擎，带 LoCoMo（一个长对话记忆基准）适配和检索器对比扫描工具。重依赖放可选依赖组里，核心包不引入。
+评测框架内置在 `cognee/eval_framework/`：语料构建 → 问答 → 评分 → 面板四步，接 DeepEval 评分引擎，带 LoCoMo（一个长对话记忆基准）适配和检索器对比扫描工具。重依赖放可选依赖组里，核心包不引入。项目方随仓库发布两份技术评测报告（`evals/` 目录，与框架代码和运行产物互相索引）：LoCoMo 长对话基准两次运行分别答对 90.7% 与 91.3%（共 1,762 题）；BEAM（长上下文对话记忆基准）主运行 100K 上下文得 0.79、探索性 10M 运行 0.67（提交 1a4862999）。两份报告各自写明方法论、评分规则、局限与重跑命令，对比其他系统的分数前应先读这些节。
 
 ## Agent Loop
 
@@ -164,3 +164,4 @@ cognee 主体是数据管道，没有常驻 agent 循环。唯一的"类 agent"�
 - 2026-11-07 基于 commit `8853378ea`（v1.6.7 合并窗口）补充：数据库连接串摄入新增默认拒绝的准入检查——API 服务端默认拒绝、SDK/CLI/MCP 允许、`ALLOW_DATABASE_INGESTION` 显式控制；指向 cognee 自身存储的连接一律拒绝；驱动报错原文只留服务端日志（提交 dd5a45afe 等），补入"加工管道"节。
 - 2026-11-16 基于 commit `4053f6cc5`（v1.6.8 合并窗口，含 SDK-1112 系列）补充：数据项审计表（PROVENANCE_TRACKING 开关，落库成功后写入、哈希链追加式存储、墓碑生命周期、失败即回滚），审计写入从管道任务移到 `add_data_points` 落库后执行，补入"加工管道"节；update 路径新增无引用存储文件清理（16 并发宽度、声明保护、失败一并抛出，SDK-1541），补入"更新与遗忘"节；CODE 查询不参与数据集路由（提交 bb83717fe）与混合检索通道重构（每通道独立 top_k 参数、空库报 NoDataError），补入"记忆检索"节；POST /add 接受 dlt_config（SDK-1523），补入"加工管道"节。全篇行号引用按新代码核对更新。
 - 2026-11-19 基于 commit `c8a094375`（v1.6.9 与 v1.6.10 合并窗口）补充：分块器改为注册表加部署级默认值——`register_chunker()` 注册、`DEFAULT_CHUNKER` 按名选择、三入口统一解析（SDK-1525），补入"加工管道"节；update 的块级增量补 chunker id 契约与整篇重建条件；pgvector 适配器一轮实测调优——halfvec 新集合（要求 pgvector 0.7.0）、HNSW m=8 与 ef_search 100、二进制写入专用池、可选哈希分区、upsert 行级锁、访问控制默认池（SDK-651/1470），补入"存储模型"节；会话经验蒸馏（improve 循环：curator 提议、writer 定夺、教训走 add+cognify 入库、已蒸馏清单封存进度、`DISTILLATION_MODE=coding`，SDK-1335），补入"加工管道"节；LLM 调用捕获（`LLM_CALL_CAPTURE_ENABLED`，默认关、本地 JSONL，SDK-529），补入"可观测性与评估"节；cognify 的 `graph_model` 接受 JSON schema 字典（SDK-1488）。全篇行号引用按新代码核对更新。
+- 2026-12-06 基于 commit `351fc3274`（v1.6.12，窗口 306 个提交）补充：文件层新增 Azure Blob 后端，同时确立对象存储上的数据库落点约束——只允许 LanceDB 与 postgres/pgvector/neo4j，嵌入式数据库的整库本地拷贝同步通道被移除而非加固（SDK-1625，破坏性变更），补入"持久化与恢复"节；LLM 调用新增可选的同时在途请求数上限（`LLM_MAX_CONCURRENT_REQUESTS`，按事件循环加模型分槽位信号量，曾短暂给本地提供商默认 5 后改为全提供商显式开启，提交 c413ac03b、5d59b0830）与 Anthropic 适配器接受 `LLM_ENDPOINT`（提交 4a778c475），补入"模型接入"节；发布 LoCoMo 与 BEAM 两份评测报告（提交 1a4862999），补入"可观测性与评估"节。默认模型更正为 `openai/gpt-6-luna`（提交 d9cd02657）。integrations/sync 连接器子系统、向量重写与再嵌入、会话生命周期等窗口内改动属于笔记未覆盖的既有子系统，本轮不写入。

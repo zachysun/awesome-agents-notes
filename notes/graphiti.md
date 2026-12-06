@@ -4,13 +4,13 @@
 |---|---|
 | 协议 | Apache-2.0 |
 | 主语言 | Python |
-| 笔记基准 | commit `11f5253`（2026-11-30） |
+| 笔记基准 | commit `736cc2a`（2026-11-30） |
 
 Graphiti 是 Zep（一个 agent 记忆产品）背后的开源引擎，定位"为 AI agent 构建时序上下文图谱"（`README.md:37-39`）。GitHub star 约 3.2 万。它把 agent 的对话和事件实时加工成一张知识图谱，但和传统知识图谱有个关键区别：每条事实带着时间属性，既能回答"现在什么是对的"，也能回答"什么时候开始对的、什么时候不再对"。用官方的说法："tracking what's true now and what was true before"（`README.md:48`）。
 
 先澄清两个常见误解：第一，graphiti 不是 agent 框架——它自己明确说 "Neither is an agent memory product: Graphiti is a framework for building graphs"（`README.md:89-90`），循环在外部 agent 那里，它只管建图和查图；第二，它是纯 Python 项目，没有 Rust 组件（网上有些文章提的 Rust 服务不存在，`server/` 是 Python 的 FastAPI 服务）。
 
-这份笔记按问题组织，不按 graphiti 的开发时间线：每个问题讲清 graphiti 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `72b5c59`（2026-10-28），跟进到 commit `11f5253`（2026-11-30）。
+这份笔记按问题组织，不按 graphiti 的开发时间线：每个问题讲清 graphiti 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `72b5c59`（2026-10-28），跟进到 commit `736cc2a`（2026-11-30）。
 
 ## 它要解决什么问题
 
@@ -58,6 +58,8 @@ graphiti 的切入点是给图谱加上完整的时间维度：每条事实（�
 
 节点上没有时间语义——时间全在边上；节点的"变化"体现为摘要随新 episode 演进。这个决定把复杂度集中到了一处。
 
+边属性有一组保留键名：四个端点键（`source_uuid` / `target_uuid` / `source_node_uuid` / `target_node_uuid`）加上 uuid、fact、各时间字段这些固有字段（`ENTITY_EDGE_RESERVED_KEYS`，`edges.py:56-68`）。写入时，自定义属性里带这些名字的条目先被过滤再落库（`entity_edge_attributes_without_endpoint_keys`，`edges.py:588`，四个驱动的保存路径共用）；读取时，解析器再从属性表里统一剔除一遍（`strip_entity_edge_reserved_keys`，`edges.py:71-75`，调用在 `:987`）。这层防护修的是一个真实的键名冲突：部分驱动的保存路径曾把 `source_uuid` / `target_uuid` 当普通边属性存储，读回来的 `attributes` 里混着端点键，与用户自定义属性同名时互相覆盖（提交 5b96817 及同批修复）。代价是自定义属性不能占用这批名字。
+
 ## 模型接入
 
 三个模型角色各有抽象基类：`LLMClient`（抽取和判重）、`EmbedderClient`（向量化）、`CrossEncoderClient`（检索重排序，一个对小模型逐条给"查询-文档"相关度打分的组件）。实现类在 `graphiti_core/llm_client/`（openai、anthropic、gemini、groq 及 OpenAI 兼容端点等）、`embedder/`、`cross_encoder/`。
@@ -100,6 +102,8 @@ graphiti 的切入点是给图谱加上完整的时间维度：每条事实（�
 核心原则：**失效不删除**。旧事实被新事实替代，写上失效时间即可，历史完整保留。
 
 真正的删除有三个口：模型级 `Node.delete`/`Edge.delete`；`remove_episode(episode_uuid)`（`graphiti.py:2523`）值得单独讲——删一条原始输入时，不是级联删掉它产生的一切，而是**按证据处理**：只删"没有任何其他 episode 支持"的边（`:2532-2542`）和"仅被该 episode 提及"的节点（`:2544-2562`），被多处引用的实体留着并重建摘要。这个设计的前提就是每条边的 `episodes` 溯源列表：证据没了，结论才撤。
+
+社区重建走"先删后建"：`build_communities()` 先调 `remove_communities` 删掉目标组的旧社区再重新聚类（`graphiti.py:2285`）。删除入口对空 `group_ids` 列表的语义是"不删任何组"——判定用 `is not None` 区分"没传"与"传了空列表"（`community_operations.py:309`，`graph_ops.py:58`），空列表传进过滤查询 `WHERE c.group_id IN []` 匹配不到任何社区。这个语义是修数据丢失问题时定下的：此前空列表读作"全部组"，`build_communities(group_ids=[])` 会先删光所有社区再一个都不建，一次误调用清空全部社区（提交 28a030b，修复 issue 2217）。
 
 遗忘时间语义上也有：查询默认只返回"现在仍成立"的边（expired 的跳过），但 `SearchFilters` 可以显式把失效边查回来——遗忘是查询层的默认行为，不是物理删除。
 
@@ -148,3 +152,4 @@ graphiti 的切入点是给图谱加上完整的时间维度：每条事实（�
 - 2026-11-24 基于 commit `a61333e`（v0.32.0）补充：新增嵌入式 Relate 图库驱动（可选依赖 `graphiti-core[relate]`、默认 `:memory:`、仅 Python 3.11 以上，PR 2158），"模型接入"节的驱动清单改为四套；按 UUID 取边、saga 摘要、MCP 事实与 saga 工具补上 group 归属校验（提交 653ee5f、991bed7、b0d2e4b），补入"隔离与多租户"节。
 - 2026-11-30 基于 commit `343a7bb`（v0.32.1，窗口含提交 c685bab）补充：Neo4j 全文检索的 group_id OR 条目整体加括号——Lucene 里 AND 结合得更紧，不括起来多 group 过滤只约束最后一个组，补入"隔离与多租户"节。
 - 2026-12-02 基于 commit `11f5253`（窗口含提交 912de01）补充：边检索时间条件的 Cypher 参数改按"OR 组号_组内序号"命名，修复多组 OR 日期条件互相覆盖参数、第一组取到错误日期导致结果被静默丢弃的问题（PR 1961），补入"记忆检索"节。
+- 2026-12-06 基于 commit `736cc2a`（窗口含提交 5b96817、28a030b）补充：边属性确立保留键名——四个端点 UUID 键与固有字段写入前过滤、读取时从属性表剔除，修复端点键泄漏进 `attributes` 与自定义属性互相覆盖的问题（提交 5b96817 及同批修复），补入"数据模型"节；`remove_communities` 的空 `group_ids` 列表改读作"不删任何组"，此前空列表读作"全部组"、`build_communities(group_ids=[])` 会删光全部社区再一个不建（提交 28a030b，修复 issue 2217），补入"更新与遗忘"节。
