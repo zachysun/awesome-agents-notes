@@ -4,13 +4,13 @@
 |---|---|
 | 协议 | MIT |
 | 主语言 | TypeScript |
-| 笔记基准 | commit `6f73c2d`（2026-12-05） |
+| 笔记基准 | commit `df8f44b`（2026-12-06） |
 
 Supermemory 自我定位是"State-of-the-art memory and context engine for AI"（`README.md:10`），GitHub star 约 3.1 万，在记忆类项目里排前四。它卖两件事：记忆（从用户数据里形成可复用的用户画像和事实）和上下文（把相关内容压缩后注入模型上下文），README 里给出的指标是 "95% Recall@15 with a 99.4% context reduction"（`README.md:32-33`）。
 
 读这份笔记前必须知道一个事实：**记忆引擎本体不在这个仓库里**。官方自托管文档写明："The SDKs and other components in the public repository are open source; the downloadable self-hosted server binary is built from a separate, non-public codebase"（`apps/docs/self-hosting/overview.mdx:20`）。仓库里开源的是三样东西：MCP（Model Context Protocol，模型接外部工具的标准协议）服务端全套源码（`apps/mcp`）、面向各 AI 框架的接入胶水（`packages/tools`）、引擎数据模型的类型镜像（`packages/validation`），外加一套非常细致的官方文档（`apps/docs`）。这决定了这篇笔记的读法：它一半讲代码，一半讲"从接口契约和数据模型反推引擎的设计判断"，每个论断会注明证据来自代码还是文档。
 
-这份笔记按问题组织，不按 supermemory 的开发时间线：每个问题讲清 supermemory 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `a619e27`（2026-10-29），跟进到 commit `6f73c2d`（2026-12-05）。
+这份笔记按问题组织，不按 supermemory 的开发时间线：每个问题讲清 supermemory 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `a619e27`（2026-10-29），跟进到 commit `df8f44b`（2026-12-06）。
 
 ## 它要解决什么问题
 
@@ -113,7 +113,7 @@ OAuth 令牌进入 MCP 服务端还要过一道授权状态检查：验完签名
 
 ## 可观测性与评估
 
-开源侧有两个可看的点。一是请求级计量模型：`ApiRequestSchema`（`packages/validation/schemas.ts:181-216`）记录每次请求的耗时、token 数，以及两个有意思的字段——`tokensSaved` 和 `costSavedUSD`（`:196-200`）：上下文压缩替用户省了多少钱被当成一等指标记录。"记忆系统的价值"在这里被换算成了可对账的数字。二是 MCP 的遥测设计：PostHog 上报用无身份的哈希 id、只报元数据事件、明确"不把身份内容序列化进遥测"（`apps/mcp/src/server/analytics.ts:8-37`）；自托管可设 `SUPERMEMORY_DISABLE_TELEMETRY=1` 关闭（文档证据，`self-hosting/overview.mdx:44`）。评测方面仓库带 LongMemEval/LoCoMo/ConvoMem 三个长对话记忆基准的说明文档（`apps/docs/memorybench/`），README 的分数声明出自这里。
+开源侧有两个可看的点。一是请求级计量模型：`ApiRequestSchema`（`packages/validation/schemas.ts:181-216`）记录每次请求的耗时、token 数，以及两个有意思的字段——`tokensSaved` 和 `costSavedUSD`（`:196-200`）：上下文压缩替用户省了多少钱被当成一等指标记录。"记忆系统的价值"在这里被换算成了可对账的数字。二是 MCP 的遥测设计：PostHog 上报用无身份的 personless 哈希 id，与 API 侧共用同一套哈希，让 MCP 事件和 API 事件归到同一个 id（`apps/mcp/src/server/analytics.ts:47-55`）；能发出的内容被一个发送前钩子限定住——事件只留 `$mcp_tool_call`（工具调用）与 `$mcp_unknown_tool`（调用不存在的工具）两类，其余全部丢弃，属性按固定清单重建，出错时错误原文不出 Worker：API 错误文本可能回显用户输入，出站的只有按 HTTP 状态映射（400/422 归 invalid_input、401 归 unauthorized、429 归 rate_limited、5xx 归 server_error）或本地消息模式归并出的固定错误码加状态号，额度耗尽单独归为计费状态、不计入错误率（`metadataOnlyMcpEvent`，`analytics.ts:105-133`，状态映射 `:24-31`、消息模式 `:32-42`，工具结果经 `_meta` 把状态号带给 Worker，`apps/mcp/src/server/tools/types.ts:37,48`）（PR 1917）；自托管可设 `SUPERMEMORY_DISABLE_TELEMETRY=1` 关闭（文档证据，`self-hosting/overview.mdx:44`）。评测方面仓库带 LongMemEval/LoCoMo/ConvoMem 三个长对话记忆基准的说明文档（`apps/docs/memorybench/`），README 的分数声明出自这里。
 
 ## Agent Loop
 
@@ -143,3 +143,4 @@ OAuth 令牌进入 MCP 服务端还要过一道授权状态检查：验完签名
 - 2026-11-23 基于 commit `fa2af93` 补充：同一套轮次记忆语义移植到 Python 侧两个 SDK——`supermemory-openai-sdk` 的历史裁剪按键回映射、并发重复请求不覆盖首块、同步客户端召回跑独立线程事件循环、回写零重试且不占模型调用时间（PR 1913）；`supermemory-pipecat-sdk` 的 `inject_mode` 默认走缓存安全的 `user` 形态、检索结果渲染绝对日期、清理等待上限 `storage_drain_timeout`，并记下语音到语音模型只读开场上下文的硬限制（PR 1915）。补入"检索与注入"节；"仓库怎么分工"节补列五个 Python 包的实际位置。
 - 2026-11-25 基于 commit `4fdfbe4` 补充：memory-graph 组件包 0.3.0 附带服务端取图助手 `fetchMemoryGraph`——跟随 cursor 至多 20 页拉完整个 namespace 的图、API key 不出服务端，配套 `graphPageToDocuments` 折叠与组件 `endpoint` prop（PR 1919），补入"检索与注入"节。
 - 2026-12-06 基于 commit `6f73c2d`（窗口含 PR 1953/1949/1955/1959）补充：MCP 的 search_memory 工具改为混合返回记忆与文档段落（记忆封顶 10 条、段落封顶 5 条、单段 2000 字符，段落不带可遗忘的记忆 ID，PR 1953），补入"检索与注入"节；工具标注按危险程度分四组、保存类操作改为非破坏的追加组（PR 1949）与 OAuth 令牌的授权撤销检查（`/session` 端点确认 grant 未被撤销、摘要缓存 60 秒、检查无答案即拒绝，PR 1955），补入"扩展机制"节；Pipecat 与 Agent Framework 两个 Python SDK 隔离参数统一为 namespace、`container_tag` 改为弃用别名（PR 1959），补入"隔离与多租户"节。
+- 2026-12-07 基于 commit `df8f44b`（窗口含 PR 1917）补充：MCP 遥测限定为元数据出站——发送前钩子只放行工具调用两类事件、属性按固定清单重建、错误原文不出 Worker，只发按 HTTP 状态或消息模式归并出的固定错误码加状态号（PR 1917），相应改写"可观测性与评估"节的遥测描述。
