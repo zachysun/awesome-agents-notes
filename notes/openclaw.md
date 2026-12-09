@@ -275,7 +275,7 @@ SQLite 计数器改用持久化的 `navigation_type` 谓词（`src/config/sessio
 
 渠道侧三处：排队的渠道恢复回复携带回调保管凭据，队列合并、溢出摘要重试与跟进载体都保留它，渠道插件回调在取用方释放之前保持有效（commit id: 3a4f6b，`src/auto-reply/reply/queue/delivery-context.ts:345`）；CLI 宿主的实时会话拒绝单独归类为 `cli_live_session_limit`，不再报成提供方限流、避免触发错误的模型回退与冷却（commit id: 359e9c）；新增 `create_issue` 动作，访客可以从项目会话向已注册的 GitHub 项目提交 issue，不需要工作树或 PR，只接受标题与可选正文，用会话绑定的项目与 agent 账号，字段级诊断保留在协议里（commit id: 3c8c7b，`src/gateway/github-publication-issue.ts:27`）。
 
-**subagent 的终态写成父会话的一条历史，挂起与重试的处置随之退场。** 能取用结果的续接回合照常投递；无法取用时把 subagent 标签、会话、运行、状态与结果（每个 subagent 8000 字符、每条 32000 字符封顶）作为一条模型可见、界面不显示的自定义条目追加一次，然后结束投递——重试阶梯、挂起、7 天过期、30 分钟预留过期、失败通知与"subagent投递失败"的生命周期错误一并删除，旧版本留下的挂起行在下次扫描时补写一次状态（commit id: cded11，`src/agents/subagents/completion/subagent-completion-admission.store.ts:118`、`src/agents/subagents/completion/subagent-completion-delivery.ts`）。设计理由是旧的挂起与重试会产生用户无法处理的行（原始结果转储、延迟提示、红色失败徽标），而父模型常常根本没看到结果；
+**subagent 的终态写成父会话的一条历史，挂起与重试的处置随之移除。** 能取用结果的续接回合照常投递；无法取用时把 subagent 标签、会话、运行、状态与结果（每个 subagent 8000 字符、每条 32000 字符封顶）作为一条模型可见、界面不显示的自定义条目追加一次，然后结束投递——重试阶梯、挂起、7 天过期、30 分钟预留过期、失败通知与"subagent投递失败"的生命周期错误一并删除，旧版本留下的挂起行在下次扫描时补写一次状态（commit id: cded11，`src/agents/subagents/completion/subagent-completion-admission.store.ts:118`、`src/agents/subagents/completion/subagent-completion-delivery.ts`）。设计理由是旧的挂起与重试会产生用户无法处理的行（原始结果转储、延迟提示、红色失败徽标），而父模型常常根本没看到结果；
 
 代价是"告不告诉用户""要不要续跑"变成父模型自己的决定。配套修补：被监督的subagent给父会话发消息时不再启动父回合，父忙碌就 steer 进当前回合、父空闲就追加一条消息条目，subagent立刻拿到"已接受"，只有终态才唤醒父会话（commit id: ef48c7）；内部通道的发送只在"回合是会话间且存在外部投递记录"时才算仅记录历史，Control UI 用户不会再收到第二条第三人称回复（commit id: a9c1dd）；投递通知改用独立行类型，界面不再红标"无法完成此回复"（commit id: d66eef）；
 
@@ -283,7 +283,7 @@ SQLite 计数器改用持久化的 `navigation_type` 谓词（`src/config/sessio
 
 网关重启打断定时运行时通知脚本的 webhook（commit id: 2d7b3d）。渠道三处：飞书在卡片模式、流式关闭、块流式开启时，完成的块走静态交互卡片而不是富文本帖，超过五张表的块仍退回富文本（commit id: 930a6e）；Tlon 的入站图片下载加总截止时间并传入入站生命周期（commit id: 606fb6）；Tlon 群组私聊在响应前需要圈层审批（commit id: 6eb70d）。
 
-循环与目标还有一批补齐。后台命令的结果要能在目标推进之前到达 agent，完成回合之后 goal 继续推进（commit id: 463d77、0b295654fa）；隐身聊天里的后台命令结果照常投递、存储失败也有交代（commit id: 016446）。图片检查折进聊天活动显示（commit id: 23d3df）。Responses 的工具历史跨回合检查点化，长对话的重复编码减少（commit id: 567aa9）；提示词历史诊断在回合之间保持准确（commit id: 941e80）。Knowledge 新聊天不再误报上下文溢出（commit id: 7f82ce）。子代理结果与内部回合运行时，会话保持在用户选定的模型上（commit id: 355167）；上下文引擎聊天里模型切换时，用户刚发出的消息保留（commit id: b01a7f）。Claude CLI 一侧四处：思考摘要不再显示两遍（commit id: 16065a）、文档上传只显示一次（commit id: 269f88）、活跃聊天不再重放进度更新（commit id: d7ed2d）、回合进行中送到的图片直接投递（commit id: ae8a10）。worker 会话不再在用不了的 wait 工具上打转（commit id: ea7ed2）；特殊用途的 IPv6 目标地址一律一致拒绝（commit id: 23f6f8）。
+循环与目标还有一批补齐。后台命令的结果要能在目标推进之前到达 agent，完成回合之后 goal 继续推进（commit id: 463d77、0b295654fa）；隐身聊天里的后台命令结果照常投递、存储失败也有交代（commit id: 016446）。图片检查折进聊天活动显示（commit id: 23d3df）。Responses 的工具历史跨回合检查点化，长对话的重复编码减少（commit id: 567aa9）；提示词历史诊断在回合之间保持准确（commit id: 941e80）。Knowledge 新聊天不再误报上下文溢出（commit id: 7f82ce）。subagent 结果与内部回合运行时，会话保持在用户选定的模型上（commit id: 355167）；上下文引擎聊天里模型切换时，用户刚发出的消息保留（commit id: b01a7f）。Claude CLI 一侧四处：思考摘要不再显示两遍（commit id: 16065a）、文档上传只显示一次（commit id: 269f88）、活跃聊天不再重放进度更新（commit id: d7ed2d）、回合进行中送到的图片直接投递（commit id: ae8a10）。worker 会话不再在用不了的 wait 工具上打转（commit id: ea7ed2）；特殊用途的 IPv6 目标地址一律一致拒绝（commit id: 23f6f8）。
 
 ## 会话与队列
 

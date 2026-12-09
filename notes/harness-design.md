@@ -266,7 +266,7 @@ flowchart TD
 - 选项 B 头尾各留一段。例：hermes——工具结果做头尾三段的预览。条件是能定位尾部；代价是实现稍复杂。
 - 选项 C 头尾加省略标记，完整内容写文件。例：pi——被截断的 MCP 工具输出把完整文本写进会话执行环境的临时目录，返回文本末尾给出路径；写文件选会话所在的环境，因为 subagent 的执行环境可能在另一台机器上。条件是有可读文件系统；代价是模型要多一次读取。
 
-**各项目的选择**：codex——规格走增量、结果走策略结算后发布、Code Mode 结构化结果与图片延迟暴露。opencode——程序化编排、契约带机器值文本与元数据、部分读取显式标注"这是部分结果"。pi——工具当任务、支持工具调工具。dsh——持久执行环境。openclaw——路由上叠四层策略。hermes——编辑后的代码检查换原生引擎（ty/tsrs 起步、老服务器回退、温热判定落进写入自己的结果）；dsh——工具声明执行环境（bound/explicit/independent，指错环境以码失败）。opencode——artifact 提供方接口进插件包（destination/create/update/read?/delete），产物独立建表，S3、Cloudflare、Vercel 三个官方提供方；code 动作输出超限返回截断说明；pi——codemode 的 api() 按 `<名词>__<动词>` 命名规则发现工具，子代理可由父扩展预装 API。
+**各项目的选择**：codex——规格走增量、结果走策略结算后发布、Code Mode 结构化结果与图片延迟暴露。opencode——程序化编排、契约带机器值文本与元数据、部分读取显式标注"这是部分结果"。pi——工具当任务、支持工具调工具。dsh——持久执行环境。openclaw——路由上叠四层策略。hermes——编辑后的代码检查换原生引擎（ty/tsrs 起步、老服务器回退、温热判定落进写入自己的结果）；dsh——工具声明执行环境（bound/explicit/independent，指错环境以码失败）。opencode——artifact 提供方接口进插件包（destination/create/update/read?/delete），产物独立建表，S3、Cloudflare、Vercel 三个官方提供方；code 动作输出超限返回截断说明；pi——codemode 的 api() 按 `<名词>__<动词>` 命名规则发现工具，subagent 可由父扩展预装 API。
 
 **检查点**：规格体积上限与去重；校验与转换在哪一层；截断内容放哪；只读并行度怎么证明。
 
@@ -377,7 +377,7 @@ flowchart LR
     end
 ```
 
-**各项目的选择**：pi——任务树、无团队协议。codex——团队加消息板、通知走 app-server 一条路。dsh——归并路线。openclaw——任务树加让出、未投递结果首败结算、Beam 发布与续接。hermes——委托提供方只管路由，多 bot 协作靠房间成员身份。opencode——后台子会话加汇报。dsh-superagent——工单加授权。opencode——自动化子代理可以带自己的模型引用，错误按图像、视频、判定类分开报；pi——父扩展给子代理预装 codemode API（apis 参数）；openclaw——subagent 完成唤醒按派生运行的模型准入。
+**各项目的选择**：pi——任务树、无团队协议。codex——团队加消息板、通知走 app-server 一条路。dsh——归并路线。openclaw——任务树加让出、未投递结果首败结算、Beam 发布与续接。hermes——委托提供方只管路由，多 bot 协作靠房间成员身份。opencode——后台子会话加汇报。dsh-superagent——工单加授权。opencode——自动化 subagent 可以带自己的模型引用，错误按图像、视频、判定类分开报；pi——父扩展给 subagent 预装 codemode API（apis 参数）；openclaw——subagent 完成唤醒按派生运行的模型准入。
 
 **检查点**：派生权在谁；结果形式；上限粒度；让出与停止是否区分；团队协议要不要独立。
 
@@ -669,7 +669,7 @@ flowchart TD
     SVC --> DB["持久化存储"]
 ```
 
-**各项目的选择**：codex——本地服务、schema 生成、远程 exec-server。openclaw——单网关加节点（能力声明、配对审批）。opencode——本地服务加 schema 生成、客户端反向暴露 MCP 工具、环境构造统一入口、worker 拉模式、托管运行时闲置工作区挂起。hermes——本地服务，客户端自报身份。pi——四种接入形态（TUI、打印、JSON 事件流、RPC），启动对话框按程序状态协议上报阻塞原因。opencode——终端经 OSC 7577 报告可恢复的进程，恢复令牌启动时从环境取走；Code Mode REPL 并发单元格、空闲 TTL 驱逐（主会话 30 分钟、子代理 5 分钟）；pi——p4 插件群维护机器连接表，登出页脚本经 nonce 注入、拒绝登录按 hello 编号受理。
+**各项目的选择**：codex——本地服务、schema 生成、远程 exec-server。openclaw——单网关加节点（能力声明、配对审批）。opencode——本地服务加 schema 生成、客户端反向暴露 MCP 工具、环境构造统一入口、worker 拉模式、托管运行时闲置工作区挂起。hermes——本地服务，客户端自报身份。pi——四种接入形态（TUI、打印、JSON 事件流、RPC），启动对话框按程序状态协议上报阻塞原因。opencode——终端经 OSC 7577 报告可恢复的进程，恢复令牌启动时从环境取走；Code Mode REPL 并发单元格、空闲 TTL 驱逐（主会话 30 分钟、subagent 5 分钟）；pi——p4 插件群维护机器连接表，登出页脚本经 nonce 注入、拒绝登录按 hello 编号受理。
 
 **检查点**：状态位置；协议定义与版本；客户端能力边界；离线恢复；远程执行接入方式。
 

@@ -669,7 +669,7 @@ agents 总览页的排序也反了过来（commit id: f7f1f0，PR 58714）：此
 
 **subagent 的环境继承是快照制（2026-10-20）。** 启动 subagent 时，直接继承发起那个步骤的**环境快照**（step environment snapshot），临时挂载的环境不会变成 subagent 的持久环境；subagent 运行时被驱逐后重载，仍按父会话捕获的环境快照恢复，且要求环境 ID、工作目录、工作区根都匹配，权限校验照常（commit id: fbb2f9、d70c2c2c）。这个设计值得注意的地方在于它淘汰了什么：此前先加了 `subagent_thread_environments` 开关和单独的"配置绑定"概念，三天内被"复制一份快照"整个换掉——能靠复制快照解决的，不需要新的状态分类。
 
-**继承的范围也可以由父代理点名。** 快照制默认把父会话的全部环境交给子代理，但父代理可能只想把任务委托给其中一个环境能干的事。`spawn_agent` 新增可选 `environment_ids` 参数（`codex-rs/core/src/tools/handlers/multi_agents_v2/spawn.rs:218-219`）：父代理从自己就绪且可继承的环境里挑选子代理能用的那几个，省略参数保持完整继承，空列表表示一个环境都不给（`codex-rs/core/src/thread_spawn.rs:108-116` 经 `select_for_child` 从继承环境选择并记入子配置）。显式传 `null` 会被拒绝而不是悄悄当作"全部继承"——两种语义差得太远，靠默认值补位会把"我特意不给"误当成"我随手没写"。参数由 `multi_agent_v2.expose_spawn_agent_environment_ids` 旗标控制、默认关闭（`codex-rs/core/src/config/mod.rs:1490`），开关关闭时传参会直接报错（commit id: ad43b59fb）。
+**继承的范围也可以由父代理点名。** 快照制默认把父会话的全部环境交给 subagent，但父代理可能只想把任务委托给其中一个环境能干的事。`spawn_agent` 新增可选 `environment_ids` 参数（`codex-rs/core/src/tools/handlers/multi_agents_v2/spawn.rs:218-219`）：父代理从自己就绪且可继承的环境里挑选 subagent 能用的那几个，省略参数保持完整继承，空列表表示一个环境都不给（`codex-rs/core/src/thread_spawn.rs:108-116` 经 `select_for_child` 从继承环境选择并记入子配置）。显式传 `null` 会被拒绝而不是悄悄当作"全部继承"——两种语义差得太远，靠默认值补位会把"我特意不给"误当成"我随手没写"。参数由 `multi_agent_v2.expose_spawn_agent_environment_ids` 旗标控制、默认关闭（`codex-rs/core/src/config/mod.rs:1490`），开关关闭时传参会直接报错（commit id: ad43b59fb）。
 
 subagent 能力独立于被分叉的历史保留；完整 agent 分叉**默认保留父历史前缀**（`features.multi_agent_v2.preserve_fork_prefix`，`codex-rs/core/src/config/mod.rs:1406` 默认 `true`，（commit id: e1b9c9））——子 agent 看到父会话完整的模型可见历史，在其后追加自己的指令，子孙分叉逐级继承；显式设为 `false` 才走指令过滤。此前默认不保留、需要主动打开，调换默认值的理由是分叉本来就是为了带着父上下文继续干活。subagent 模型上下文默认值做成可选特性。
 
