@@ -4,13 +4,13 @@
 |---|---|
 | 协议 | MIT |
 | 主语言 | TypeScript |
-| 笔记基准 | commit `71bbf57`（2026-12-07） |
+| 笔记基准 | commit `f70c9e5`（2026-12-10） |
 
 Supermemory 自我定位是"State-of-the-art memory and context engine for AI"（`README.md:10`），GitHub star 约 3.1 万，在记忆类项目里排前四。它卖两件事：记忆（从用户数据里形成可复用的用户画像和事实）和上下文（把相关内容压缩后注入模型上下文），README 里给出的指标是 "95% Recall@15 with a 99.4% context reduction"（`README.md:32-33`）。
 
 读这份笔记前必须知道一个事实：**记忆引擎本体不在这个仓库里**。官方自托管文档写明："The SDKs and other components in the public repository are open source; the downloadable self-hosted server binary is built from a separate, non-public codebase"（`apps/docs/self-hosting/overview.mdx:20`）。仓库里开源的是三样东西：MCP（Model Context Protocol，模型接外部工具的标准协议）服务端全套源码（`apps/mcp`）、面向各 AI 框架的接入胶水（`packages/tools`）、引擎数据模型的类型镜像（`packages/validation`），外加一套非常细致的官方文档（`apps/docs`）。这决定了这篇笔记的读法：它一半讲代码，一半讲"从接口契约和数据模型反推引擎的设计判断"，每个论断会注明证据来自代码还是文档。
 
-这份笔记按问题组织，不按 supermemory 的开发时间线：每个问题讲清 supermemory 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `a619e27`（2026-10-29），跟进到 commit `71bbf57`（2026-12-07）。
+这份笔记按问题组织，不按 supermemory 的开发时间线：每个问题讲清 supermemory 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `a619e27`（2026-10-29），跟进到 commit `f70c9e5`（2026-12-10）。
 
 ## 它要解决什么问题
 
@@ -82,7 +82,7 @@ flowchart TD
 
 Python 侧的两个 SDK 沿用同一套语义，各自的框架约束带来不同细节。
 
-`supermemory-openai-sdk`（`packages/openai-sdk-python`）的中间件把每轮检索结果固定在该轮用户消息上、画像固定在 system 提示里，后续请求原样重发（`src/supermemory_openai/middleware.py:129-194` 的 `_TurnBlock` 与 `_ConversationMemory`，会话内最多保留 500 轮）。历史被从头部裁剪时，包装器按位置把保留下来的轮次映射回已存的块，键不随裁剪漂移（`_ConversationMemory.resolve`，`:148-175`）；并发重复请求先到的那份块不被覆盖（`pin`，`:182-192`）。同步客户端的召回跑在一个临时守护线程的独立事件循环里，调用方是否处在事件循环内都一样。回写完全不占模型调用的时间：异步客户端用 asyncio 任务、同步客户端用守护线程，5 秒超时零重试，解释器退出时再给未完成的同步回写最多 5 秒（`middleware.py:39-41`，文档 `packages/openai-sdk-python/README.md:143-186`）。流式回复在最后一个 chunk 保存；走 `with_streaming_response` 时包装器看不到正文，这类轮次在请求发出时就保存、不含回复（同文档 `:185`）。
+`supermemory-openai-sdk`（`packages/openai-sdk-python`）的中间件把每轮检索结果固定在该轮用户消息上、画像固定在 system 提示里，后续请求原样重发（`src/supermemory_openai/middleware.py:129-194` 的 `_TurnBlock` 与 `_ConversationMemory`，会话内最多保留 500 轮）。历史被从头部裁剪时，包装器按位置把保留下来的轮次映射回已存的块，键不随裁剪漂移（`_ConversationMemory.resolve`，`:148-175`）；并发重复请求先到的那份块不被覆盖（`pin`，`:182-192`）。同步客户端的召回跑在一个临时守护线程的独立事件循环里，调用方是否处在事件循环内都一样。回写完全不占模型调用的时间：异步客户端用 asyncio 任务、同步客户端用守护线程，5 秒超时零重试，解释器退出时再给未完成的同步回写最多 5 秒（`middleware.py:39-41`，文档 `packages/openai-sdk-python/README.md:143-186`）。流式回复在最后一个 chunk 保存，但只跟主选择：chunk 流可能交错备选、或把 index 0 排在别的 choice 后面，捕获按 `index == 0` 找主选择，整段流里没有 index 0 就不保存，避免把空回复存成一轮对话（`_StreamedReply.observe` 与 `end`，`middleware.py:369-387`，PR 1976）；走 `with_streaming_response` 时包装器看不到正文，这类轮次在请求发出时就保存、不含回复（同文档 `:185`）。
 
 `supermemory-pipecat-sdk`（`packages/pipecat-sdk-python`）面向语音管道：画像取一次后放进第一条 system 消息（没有就新建一条打头的），每轮检索结果追加到对应的用户消息，历史消息保留最初收到的块（`src/supermemory_pipecat/service.py:186-195`）。`inject_mode` 默认 `auto`，行为等同 `user`，也就是缓存安全的形态；设 `system` 则每轮重写 system 消息里的检索块，提示缓存随之失效（`service.py:218-232`）。检索结果的时间戳渲染成绝对日期 `[2026-03-04]`，不用"三天前"这类相对表述——文本不随时间变化，缓存前缀才稳（`utils.py:35-44,155-163`）。召回同样 3 秒上限、零重试，失败就让这一轮没有记忆；清理时最多等 `storage_drain_timeout`（默认 3 秒）把未写完的对话送出去（`service.py:318,334,470-474`）。有一个语音场景的硬限制要留意：Gemini Live 与 OpenAI Realtime 这类语音到语音模型只读它们最初收到的上下文（Pipecat 0.0.98 至 1.7.0），除重连外后续 context 帧只转发新的工具结果，任何 `inject_mode` 下改动的 system 消息或新的用户消息都到不了模型；默认形态下只有画像能通过开场的 system instruction 送达，每轮检索结果到不了（文档 `packages/pipecat-sdk-python/README.md:115-127`）。
 
@@ -109,7 +109,7 @@ Python 侧的两个 SDK 沿用同一套语义，各自的框架约束带来不�
 - **Connectors**：Google Drive、Gmail、Notion、GitHub 等 7 种数据源接入，OAuth（开放授权协议）凭证存 Connection 模型（文档证据，`apps/docs/connectors/overview.mdx:7-12`）。
 - **SMFS**（实验性）：把记忆容器挂载成文件系统，`grep` 默认变成语义检索（文档证据，`apps/docs/smfs/overview.mdx:5-27`）。
 
-OAuth 令牌进入 MCP 服务端还要过一道授权状态检查：验完签名后，服务端向 API 的 `/session` 端点确认这个令牌的授权（grant，一次 OAuth 授权赋予的访问资格）仍有效；只有响应带 `grant_revoked` 代码的 401 才判定为撤销——API 自身查询失败也返回裸 401，不能据此拒绝（`apps/mcp/src/server/auth/index.ts:182-210`，PR 1955）。检查结果按令牌的 SHA-256 摘要缓存，令牌本身不落缓存：有效确认 60 秒内复用、缓存上限 1000 条（`auth/index.ts:150,155`，`rememberGrant` 在 `:214`）；撤销判定对该令牌永久生效（`settleGrantCheck`，`:224-250`）。有效确认超过 5 分钟未复核即作废，检查暂时得不到答案时抛 `TransientAuthError` 拒绝本次请求（`:151`，`isGrantActive` 在 `:268-311`）——检查链路的取舍是"不放行未知状态的令牌"，代价是授权服务抖动时会拒绝本可通过的请求。同一令牌的并发请求共享一次检查、靠轮询缓存等结果，直接等待对方的 Promise 会让 Worker 卡住（`:267` 注释原话）。
+OAuth 令牌进入 MCP 服务端还要过一道授权状态检查：验完签名后，服务端向 API 的 `/session` 端点确认这个令牌的授权（grant，一次 OAuth 授权赋予的访问资格）仍有效；401 响应带拒绝码才判定为拒绝——代码目前两个，`grant_revoked`（授权被撤销）与 `not_org_member`（用户已离开令牌所属组织，PR 1979 把它也纳入拒绝、让客户端重新走登录）——API 自身查询失败也返回裸 401，没有代码就不拒，不能据此拒绝（`apps/mcp/src/server/auth/index.ts:196-198`，拒绝码集合 `:157`，PR 1955）。检查结果按令牌的 SHA-256 摘要缓存，令牌本身不落缓存：有效确认 60 秒内复用、缓存上限 1000 条（`auth/index.ts:151,156`，`rememberGrant` 在 `:215`）；拒绝判定对该令牌永久生效（`settleGrantCheck`，`:225-250`）。有效确认超过 5 分钟未复核即作废，检查暂时得不到答案时抛 `TransientAuthError` 拒绝本次请求（`isGrantActive` 在 `:269-313`，无答案抛出在 `:285`）——检查链路的取舍是"不放行未知状态的令牌"，代价是授权服务抖动时会拒绝本可通过的请求。同一令牌的并发请求共享一次检查、靠轮询缓存等结果，直接等待对方的 Promise 会让 Worker 卡住（`:268` 注释原话）。
 
 ## 可观测性与评估
 
@@ -145,3 +145,4 @@ OAuth 令牌进入 MCP 服务端还要过一道授权状态检查：验完签名
 - 2026-12-06 基于 commit `6f73c2d`（窗口含 PR 1953/1949/1955/1959）补充：MCP 的 search_memory 工具改为混合返回记忆与文档段落（记忆封顶 10 条、段落封顶 5 条、单段 2000 字符，段落不带可遗忘的记忆 ID，PR 1953），补入"检索与注入"节；工具标注按危险程度分四组、保存类操作改为非破坏的追加组（PR 1949）与 OAuth 令牌的授权撤销检查（`/session` 端点确认 grant 未被撤销、摘要缓存 60 秒、检查无答案即拒绝，PR 1955），补入"扩展机制"节；Pipecat 与 Agent Framework 两个 Python SDK 隔离参数统一为 namespace、`container_tag` 改为弃用别名（PR 1959），补入"隔离与多租户"节。
 - 2026-12-07 基于 commit `df8f44b`（窗口含 PR 1917）补充：MCP 遥测限定为元数据出站——发送前钩子只放行工具调用两类事件、属性按固定清单重建、错误原文不出 Worker，只发按 HTTP 状态或消息模式归并出的固定错误码加状态号（PR 1917），相应改写"可观测性与评估"节的遥测描述。
 - 2026-12-09 基于 commit `71bbf57`（窗口含 PR 1966/1960）补充：账户额度用尽后的重复调用在 MCP 服务端本地就地拒绝——402 后同一令牌同一操作 60 秒内不再请求 API、拒绝文案指示模型停下说明（PR 1966），补入"扩展机制"节 MCP 条目；429 报错文本带上 `Retry-After` 等待秒数（同 PR），同节补入。同窗口的授权检查连接修复（PR 1960）不改已记录的行为，OAuth 段引用行号按新代码重核。
+- 2026-12-12 基于 commit `f70c9e5`（窗口含 PR 1979/1976/1972）补充：OAuth 授权状态检查的拒绝码在 `grant_revoked` 之外新增 `not_org_member`——用户离开令牌所属组织同样判定为拒绝、要求客户端重新登录（PR 1979），补入"扩展机制"节 OAuth 段；openai-sdk-python 的流式捕获改为只跟 index 0 的主选择、无主选择的流不保存空回复（PR 1976），补入"检索与注入"节 Python SDK 段；@supermemory/tools 兼容 openai SDK 5/6/7（PR 1972，依赖声明级，未展开）。同窗口的平台文档（组织级连接器凭据、namespace 指南等）无代码对应，未写入。
