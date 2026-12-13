@@ -4,7 +4,7 @@
 |---|---|
 | 协议 | 各仓库各自的开源协议 |
 | 主语言 | Rust、TypeScript、Python |
-| 笔记基准 | 2026-12-10，与各篇笔记的当日基准一致 |
+| 笔记基准 | 2026-12-13，与各篇笔记的当日基准一致 |
 
 这份文档不按项目介绍，按设计点组织。要看的是一个判断：**七个 agent 的差别不在能力清单上，而在同一组设计点上各自选了哪一边**。每个点上的选择都有成立条件，也有代价；项目之间的不同，是这些选择的组合不同。deepseek-harness 下文简称 dsh，dsh-superagent-prototype 下文简称 dsh-superagent。
 
@@ -65,7 +65,7 @@ flowchart TD
     STEER["用户追加输入 / 取消"] -.->|"在步骤边界生效"| SER
 ```
 
-**各项目的选择**：codex——抢占、宿主准入加网关授权、rollout 重放。hermes——检查点、持久等待。pi——重放，恢复逻辑不存在。openclaw——网关授权、机器状态里的恢复区间。opencode——收件箱加执行声明，"已接受"与"已处理"分开。dsh——句柄可迁移、收件箱保证不丢不重。openclaw——sessions_send 默认无等待，零等待消息并入繁忙目标的运行回合；云端 worker 的工具调用先送网关过插件准入钩子；opencode——session.interrupt 拆除 full_codemode 门槛，execute 说明带依赖步骤指引；pi——codemode 的 api() 让模型按名字发现并调用工具（实验性）。openclaw——执行引擎插件的忙拒绝打上 NATIVE_THREAD_BUSY 码后按指数退避重试（输入至多回答一次）；hermes——/steer 结算票据化，中途插入的输入按票据逐条结算；codex——自动压缩后的首个请求带上排队的 steer 输入。
+**各项目的选择**：codex——抢占、宿主准入加网关授权、rollout 重放。hermes——检查点、持久等待。pi——重放，恢复逻辑不存在。openclaw——网关授权、机器状态里的恢复区间。opencode——收件箱加执行声明，"已接受"与"已处理"分开。dsh——句柄可迁移、收件箱保证不丢不重。openclaw——sessions_send 默认无等待，零等待消息并入繁忙目标的运行回合；云端 worker 的工具调用先送网关过插件准入钩子；opencode——session.interrupt 拆除 full_codemode 门槛，execute 说明带依赖步骤指引；pi——codemode 的 api() 让模型按名字发现并调用工具（实验性）。openclaw——执行引擎插件的忙拒绝打上 NATIVE_THREAD_BUSY 码后按指数退避重试（输入至多回答一次）；hermes——/steer 结算票据化，中途插入的输入按票据逐条结算；codex——自动压缩后的首个请求带上排队的 steer 输入。codex——Persistent 模式给目录型工作配回合时间 budget、exec 跨 goal 回合继续、/persistent 命令与 Tab steer；hermes——one-shot 等自己的后台完成、结果跨回合存活；pi——whenBusy 三档（steer/followUp/reject）与 QueueMode。
 
 **检查点**：打断在哪一级；取消是中断请求还是等检查点；跨边界保留哪些状态；开回合的决定权在谁。
 
@@ -119,7 +119,7 @@ flowchart LR
     REQ -.->|"前缀逐字节变化"| MISS["从变化点起重算"]
 ```
 
-**各项目的选择**：codex——提醒走独立命名空间工具输出、工具清单走增量、附加上下文按来源记基线。openclaw——提醒走 developer、后台结果用固定标签的 user 消息。hermes——技能索引与工具清单压进系统提示词并固定宽度。opencode——统一标签区分非用户输入。dsh——系统提示词拆成有位置的分节。pi——从历史树重放，路径确定前缀就确定。openclaw——context-engine 的提示词组装要声明权威级别，活动回合期间投影按回合快照取值；pi——提及以 agent 身份在发送时展开，会话部件进 SessionParts 头部条目加侧边窗格，@ 提及铺开到文件、模型与 thinking；hermes——消息里的 @ 引用只认发送者文本，全角字符一律中和，别人转发的引用不进上下文。
+**各项目的选择**：codex——提醒走独立命名空间工具输出、工具清单走增量、附加上下文按来源记基线。openclaw——提醒走 developer、后台结果用固定标签的 user 消息。hermes——技能索引与工具清单压进系统提示词并固定宽度。opencode——统一标签区分非用户输入。dsh——系统提示词拆成有位置的分节。pi——从历史树重放，路径确定前缀就确定。openclaw——context-engine 的提示词组装要声明权威级别，活动回合期间投影按回合快照取值；pi——提及以 agent 身份在发送时展开，会话部件进 SessionParts 头部条目加侧边窗格，@ 提及铺开到文件、模型与 thinking；hermes——消息里的 @ 引用只认发送者文本，全角字符一律中和，别人转发的引用不进上下文。codex——AGENTS.md 注入固定在附加上下文之后、用户提示词之前；pi——AGENTS.md 节按路径键控并支持 untagged key，系统提示点名当前模型。
 
 **检查点**：每一块是否进前缀；提醒插入点是否固定；不可信内容是否与用户输入分开；注入能否撤回。
 
@@ -178,7 +178,7 @@ flowchart TD
     SUM -.->|"失败"| FB["回退模型 / 就地失败 / 再压一次"]
 ```
 
-**各项目的选择**：codex——比例触发、条目边界、重建系统提示词。hermes——复用前缀，整个对话发给压缩模型。openclaw——物理量触发、摘要只装一半 budget、热缓存路线不重建、压缩用继承的父模型执行。opencode——三级减负加后台预计算。dsh——压缩点是唯一必须重建的位置。pi——条目边界且不改条目序列。openclaw——压缩改结构化检查点（九个固定分节、6000 token budget、引文设上限）；dsh——检查点指令从八节固定模板简化为四要点交接摘要；hermes——空闲会话的压缩提前到缓存过期之前动手、压缩后的尺寸主动推给查看者。openclaw——缓存保活的会话闲置到提示超 15 万 token 且两次预热无回复，预热请求改发压缩检查点（配置默认关），prepared 摘要跨新输入、写失败与重试保留；codex——压缩钩子的窗口归属按会话模型标注，音频历史按解码 budget 压缩并持久化裁剪；hermes——压缩回复锚细化到最新回复区域，摘要服务器故障中止回合。
+**各项目的选择**：codex——比例触发、条目边界、重建系统提示词。hermes——复用前缀，整个对话发给压缩模型。openclaw——物理量触发、摘要只装一半 budget、热缓存路线不重建、压缩用继承的父模型执行。opencode——三级减负加后台预计算。dsh——压缩点是唯一必须重建的位置。pi——条目边界且不改条目序列。openclaw——压缩改结构化检查点（九个固定分节、6000 token budget、引文设上限）；dsh——检查点指令从八节固定模板简化为四要点交接摘要；hermes——空闲会话的压缩提前到缓存过期之前动手、压缩后的尺寸主动推给查看者。openclaw——缓存保活的会话闲置到提示超 15 万 token 且两次预热无回复，预热请求改发压缩检查点（配置默认关），prepared 摘要跨新输入、写失败与重试保留；codex——压缩钩子的窗口归属按会话模型标注，音频历史按解码 budget 压缩并持久化裁剪；hermes——压缩回复锚细化到最新回复区域，摘要服务器故障中止回合。hermes——预备压缩默认开：候选摘要存会话行跨聊天存活、would_grow 守卫、Stop 不再安排压缩，Codex OAuth 路线改用原生 checkpoints 压缩。
 
 **检查点**：触发点谁定；切点会不会切开成对条目；保留额度按什么单位算；摘要失败回退到哪；压缩点之后是否重建。
 
@@ -266,7 +266,7 @@ flowchart TD
 - 选项 B 头尾各留一段。例：hermes——工具结果做头尾三段的预览。条件是能定位尾部；代价是实现稍复杂。
 - 选项 C 头尾加省略标记，完整内容写文件。例：pi——被截断的 MCP 工具输出把完整文本写进会话执行环境的临时目录，返回文本末尾给出路径；写文件选会话所在的环境，因为 subagent 的执行环境可能在另一台机器上。条件是有可读文件系统；代价是模型要多一次读取。
 
-**各项目的选择**：codex——规格走增量、结果走策略结算后发布、Code Mode 结构化结果与图片延迟暴露。opencode——程序化编排、契约带机器值文本与元数据、部分读取显式标注"这是部分结果"。pi——工具当任务、支持工具调工具。dsh——持久执行环境。openclaw——路由上叠四层策略。hermes——编辑后的代码检查换原生引擎（ty/tsrs 起步、老服务器回退、温热判定落进写入自己的结果）；dsh——工具声明执行环境（bound/explicit/independent，指错环境以码失败）。opencode——artifact 提供方接口进插件包（destination/create/update/read?/delete），产物独立建表，S3、Cloudflare、Vercel 三个官方提供方；code 动作输出超限返回截断说明；pi——codemode 的 api() 按 `<名词>__<动词>` 命名规则发现工具，subagent 可由父扩展预装 API。openclaw——Code Mode 的 exec 结果按纯文本渲染，截断保留头部加尾部与省略标记；codex——Code Mode 动态工具输出带 schema，current_time 延迟发现；hermes——技能的 symlink 安全编辑保证真实文件不被改写，sync-back 携带出处。
+**各项目的选择**：codex——规格走增量、结果走策略结算后发布、Code Mode 结构化结果与图片延迟暴露。opencode——程序化编排、契约带机器值文本与元数据、部分读取显式标注"这是部分结果"。pi——工具当任务、支持工具调工具。dsh——持久执行环境。openclaw——路由上叠四层策略。hermes——编辑后的代码检查换原生引擎（ty/tsrs 起步、老服务器回退、温热判定落进写入自己的结果）；dsh——工具声明执行环境（bound/explicit/independent，指错环境以码失败）。opencode——artifact 提供方接口进插件包（destination/create/update/read?/delete），产物独立建表，S3、Cloudflare、Vercel 三个官方提供方；code 动作输出超限返回截断说明；pi——codemode 的 api() 按 `<名词>__<动词>` 命名规则发现工具，subagent 可由父扩展预装 API。openclaw——Code Mode 的 exec 结果按纯文本渲染，截断保留头部加尾部与省略标记；codex——Code Mode 动态工具输出带 schema，current_time 延迟发现；hermes——技能的 symlink 安全编辑保证真实文件不被改写，sync-back 携带出处。opencode——Code Mode REPL 快照加固到真实 globalThis、codemode_shell_timeout 超时与 wait 工具、session_tools 跨会话工具、付费媒体任务不重试并带 Job.Progress；pi——pending 命名空间让连接中的工具可等待、durable codemode 随脚本停驻并支持期限任务。
 
 **检查点**：规格体积上限与去重；校验与转换在哪一层；截断内容放哪；只读并行度怎么证明。
 
@@ -320,7 +320,7 @@ flowchart TD
     L4 -.-> DENY
 ```
 
-**各项目的选择**：openclaw——默认收紧、多层规则、信任域写成一个网关。codex——多层收紧、独立评审者、否决可重审一次、远端插件档案先验签名再解包。opencode——策略代数、无人值守规则。hermes——卡片分命令、文件夹、网站三类，后两类跨轮存活。pi——默认放开。dsh——系统级键鼠单独列为权限。dsh-superagent——不可变 Mandate。dsh 本轮把系统级键鼠细到四档干扰等级加输入静默间隔；hermes——force 快速路径也先跑危险命令硬底线，deny 规则读取失败按拒绝处理，device="user" 让远程设备的动作走同一条授权链。openclaw——云端 worker 的工具准入 fail-closed：参数校验失败或网关异常一律按拒绝处理，非交互模式拒绝参数改写；显式 Full access 的同意持久化到会话条目、跨审批路径生效；exec 立即拒绝结算为失败运行（SYSTEM_RUN_DENIED）；codex——审批默认调回人工，自动评审转显式设置。
+**各项目的选择**：openclaw——默认收紧、多层规则、信任域写成一个网关。codex——多层收紧、独立评审者、否决可重审一次、远端插件档案先验签名再解包。opencode——策略代数、无人值守规则。hermes——卡片分命令、文件夹、网站三类，后两类跨轮存活。pi——默认放开。dsh——系统级键鼠单独列为权限。dsh-superagent——不可变 Mandate。dsh 本轮把系统级键鼠细到四档干扰等级加输入静默间隔；hermes——force 快速路径也先跑危险命令硬底线，deny 规则读取失败按拒绝处理，device="user" 让远程设备的动作走同一条授权链。openclaw——云端 worker 的工具准入 fail-closed：参数校验失败或网关异常一律按拒绝处理，非交互模式拒绝参数改写；显式 Full access 的同意持久化到会话条目、跨审批路径生效；exec 立即拒绝结算为失败运行（SYSTEM_RUN_DENIED）；codex——审批默认调回人工，自动评审转显式设置。codex——权限与工作区根按线程保存（fork 继承并核验）、沙箱工作区写限定所选项目、凭据文件与宿主元数据进保护清单、Guardian 既往评审弹性保留与 p_deny 先出整数后补理由、宿主收回 app 预批准与 steer 保留 Apps 验证；dsh——CUA 委派授权跟根会话、Windows 输入空隙按动作分档、PTC disableNodeApi 密封 Node 全局面；hermes——cron 脚本读取独立子进程 fail closed、execute_code 环境扣留与 proxy 令牌纪律、Docker cwd 挂载守卫；openclaw——Antigravity 受限 subagent 免原生同意、选定 worker 可保留请求方允许清单外工具（显式 opt-in）。
 
 **检查点**：默认方向与文档是否一致；审批绑定什么；审批等谁；秘密从哪些位置可能进入上下文。
 
@@ -377,7 +377,7 @@ flowchart LR
     end
 ```
 
-**各项目的选择**：pi——任务树、无团队协议。codex——团队加消息板、通知走 app-server 一条路。dsh——归并路线。openclaw——任务树加让出、未投递结果首败结算、Beam 发布与续接。hermes——委托提供方只管路由，多 bot 协作靠房间成员身份。opencode——后台子会话加汇报。dsh-superagent——工单加授权。opencode——自动化 subagent 可以带自己的模型引用，错误按图像、视频、判定类分开报；pi——父扩展给 subagent 预装 codemode API（apis 参数）；openclaw——subagent 完成唤醒按派生运行的模型准入，等待工具收拢成一个 agents_wait（id 字段与超时规则只有一套），云 worker 丢失后的会话在匹配的 prepared reserve 上继续；hermes——worktree 的孤儿分支按属主回收。
+**各项目的选择**：pi——任务树、无团队协议。codex——团队加消息板、通知走 app-server 一条路。dsh——归并路线。openclaw——任务树加让出、未投递结果首败结算、Beam 发布与续接。hermes——委托提供方只管路由，多 bot 协作靠房间成员身份。opencode——后台子会话加汇报。dsh-superagent——工单加授权。opencode——自动化 subagent 可以带自己的模型引用，错误按图像、视频、判定类分开报；pi——父扩展给 subagent 预装 codemode API（apis 参数）；openclaw——subagent 完成唤醒按派生运行的模型准入，等待工具收拢成一个 agents_wait（id 字段与超时规则只有一套），云 worker 丢失后的会话在匹配的 prepared reserve 上继续；hermes——worktree 的孤儿分支按属主回收。codex——V2 子线程空闲卸载（默认 60 秒）；openclaw——子结果保存恢复四处（PostgreSQL 长聊天分页限制、重启后不重复投递、清扫按准入地址结算、A2A 暂停后答案保留）、完成通告带运行时写的遗留命令节、ACP 完成事件撞进度爆发重试整队；dsh——声明式 agents 配置移除（根 agent 一律 ctx.agents.create）、无预设会话的首回合前补选；pi——p4 subagent 工具（六动作、fork 上下文、wait/once）。
 
 **检查点**：派生权在谁；结果形式；上限粒度；让出与停止是否区分；团队协议要不要独立。
 
@@ -430,7 +430,7 @@ sequenceDiagram
     Note over LOG: 崩溃后重放日志即恢复<br/>重试带幂等键，不产生第二次效果
 ```
 
-**各项目的选择**：pi——事件日志、单次事务、就地失败。codex——事件日志（rollout）、分页索引、幂等键。openclaw——快照加索引、恢复按 agent 记录区间、优雅重启后已确认的输入保持排队。hermes——快照加墓碑。opencode——快照加部件表。dsh——事件日志加版本化校验。openclaw——会话投影读取按行键发布、读者最多等两轮、请求开始时的准备池删除；dsh——SQLite 存储改每事件一行、派生表事务内同步写；hermes——被删的会话 worktree 在回合准入前原地重建。openclaw——durable 后台命令按宿主能力自动启用（模型侧参数删除），yield 交出的运行重启后唤醒与保管保留，云 worker 启动准备并行铺开、首次推理与输入提交重叠；转录快照读取改为滚动摘要、不保留原始行，数据库先验头部版本再读目录；hermes——config.yaml 损坏时按 last-good 三级恢复，SessionStore 条带锁加代数栅栏，state.db 长读走旁路通道不占写锁。
+**各项目的选择**：pi——事件日志、单次事务、就地失败。codex——事件日志（rollout）、分页索引、幂等键。openclaw——快照加索引、恢复按 agent 记录区间、优雅重启后已确认的输入保持排队。hermes——快照加墓碑。opencode——快照加部件表。dsh——事件日志加版本化校验。openclaw——会话投影读取按行键发布、读者最多等两轮、请求开始时的准备池删除；dsh——SQLite 存储改每事件一行、派生表事务内同步写；hermes——被删的会话 worktree 在回合准入前原地重建。openclaw——durable 后台命令按宿主能力自动启用（模型侧参数删除），yield 交出的运行重启后唤醒与保管保留，云 worker 启动准备并行铺开、首次推理与输入提交重叠；转录快照读取改为滚动摘要、不保留原始行，数据库先验头部版本再读目录；hermes——config.yaml 损坏时按 last-good 三级恢复，SessionStore 条带锁加代数栅栏，state.db 长读走旁路通道不占写锁。codex——item 修订号跨恢复复用、resume 重放未完成项；dsh——session-projection 两趟契约成文（状态趟折叠、视图趟发布）、聊天导入支持 ZIP64 与 5GiB；hermes——SessionStore _load_lock 与回退调和、FileLedger 纯协调器、relay 失败回复重放；opencode——目录损坏恢复与注册表脚本每日刷新、托管结果原样重放与最后一步缓存保留。
 
 **检查点**：事件还是状态；提交边界；恢复起点；幂等方式；故障处理方向。
 
@@ -470,7 +470,7 @@ sequenceDiagram
 - 选项 B 远端拉取加本地缓存。例：代价场景——离线时拉不到目录，只剩本地缓存里上次拉到的清单。条件是远端可用；代价是离线时靠内置快照。
 - 选项 C 混合：内置快照打底、远端刷新覆盖。例：codex——内置快照加 Responses WebSocket 握手的 ETag 刷新。条件是有版本策略；代价是两来源要合并。
 
-**各项目的选择**：pi——兼容标志加登录令牌、目录是生成物、SSE 解码统一成公共解码器、错误响应进 onResponse 上报。codex——运行时断言、目录从握手 ETag 刷新、MCP 按请求认证。openclaw——适配器加目录变换。hermes——可插拔路由、Solstice 把推理搬进无状态 Interactions API；凭据池按配置条目归属隔离，回退目录按 relay 感知过滤。opencode——适配器、命名空间扁平化提前到协议构造、freeform 线格式的决定权收进 AI 包统一判定，AI 包对外出口按依赖纪律收敛、失败分类统一 isRetryable 判定，模型 identities 支持自定义展示名。pi——supportsTemperature 跨适配器的强制整体回退，判定收回 Anthropic Messages 单路、布尔两态，llama.cpp 目录刷新认 LLAMA_BASE_URL；openclaw——同模型的回退尝试备用账户，服务商过载声明的等待时长以不设上限的重试延迟尊重。
+**各项目的选择**：pi——兼容标志加登录令牌、目录是生成物、SSE 解码统一成公共解码器、错误响应进 onResponse 上报。codex——运行时断言、目录从握手 ETag 刷新、MCP 按请求认证。openclaw——适配器加目录变换。hermes——可插拔路由、Solstice 把推理搬进无状态 Interactions API；凭据池按配置条目归属隔离，回退目录按 relay 感知过滤。opencode——适配器、命名空间扁平化提前到协议构造、freeform 线格式的决定权收进 AI 包统一判定，AI 包对外出口按依赖纪律收敛、失败分类统一 isRetryable 判定，模型 identities 支持自定义展示名。pi——supportsTemperature 跨适配器的强制整体回退，判定收回 Anthropic Messages 单路、布尔两态，llama.cpp 目录刷新认 LLAMA_BASE_URL；openclaw——同模型的回退尝试备用账户，服务商过载声明的等待时长以不设上限的重试延迟尊重。codex——按套餐选默认模型与 GPT-6.3 Astra 线程试用、WebSocket 回退五分钟冷却；openclaw——限流失败带重置时间进聊天的定时重试、提供方有界重试时刻表、无回退时停滞重试只计一条、Google Ultra 计划拒绝分类、工具结算后的认证失败恢复；opencode——ai-rs 独立发布、@opencode/ai 面向 v1 收拢、OpenAI Responses 前沿协议（异步工具、池化 WebSocket、持久推理）、Go 订阅接入状态机；pi——llama.cpp 思考分档走 chat_template_kwargs、键控 make 按 id 串行；hermes——reasoning 档位 400 学习路由档位表。
 
 **检查点**：差异载体；认证绑定方式；失败分类粒度；回退触发条件；目录来源。
 
@@ -522,7 +522,7 @@ flowchart TD
     REG -.->|"声明不合法或版本不符"| REJ["拒绝加载<br/>核心照常运行"]
 ```
 
-**各项目的选择**：dsh——单文件、一切皆插件、进程外插件宿主。openclaw——npm 包、独占槽、热重载三语义、Beam 的供应链校验。codex——包加钩子失败策略、会话启动钩子注入加密上下文。pi——单文件。opencode——npm 包并入目录变换、技能正文列清单第一次用到才读。hermes——只导入被打开的插件、cron.plugin_api、沉默判定与会话来源进插件 API。openclaw——插件安装先验收惰性暂存副本、再让 npm 拉依赖；hermes——宿主侧可调用对象以弱引用跨进程回叫；dsh——MCP 客户端可等首批服务器的连接尝试结束。opencode——插件 OAuth 回调的授权与刷新错误保留原始错误（tryPromise 捕获）；openclaw——重载时应用插件数据库代码的变化，npm 安装的技能工具变为可用；生成的协议 validator 移出源码树、构建前准备；hermes——MCP configured-client 绑定 issuer，插件发布走 create_only CAS。opencode——MCP Apps 网关与远程 MCP 连接池，plugin.use 入口校验。
+**各项目的选择**：dsh——单文件、一切皆插件、进程外插件宿主。openclaw——npm 包、独占槽、热重载三语义、Beam 的供应链校验。codex——包加钩子失败策略、会话启动钩子注入加密上下文。pi——单文件。opencode——npm 包并入目录变换、技能正文列清单第一次用到才读。hermes——只导入被打开的插件、cron.plugin_api、沉默判定与会话来源进插件 API。openclaw——插件安装先验收惰性暂存副本、再让 npm 拉依赖；hermes——宿主侧可调用对象以弱引用跨进程回叫；dsh——MCP 客户端可等首批服务器的连接尝试结束。opencode——插件 OAuth 回调的授权与刷新错误保留原始错误（tryPromise 捕获）；openclaw——重载时应用插件数据库代码的变化，npm 安装的技能工具变为可用；生成的协议 validator 移出源码树、构建前准备；hermes——MCP configured-client 绑定 issuer，插件发布走 create_only CAS。opencode——MCP Apps 网关与远程 MCP 连接池，plugin.use 入口校验。codex——skill 目录分组布局与宿主技能按名读取、插件 bundle 凭据单同暂存与物化独立 crate、hooks 按需带工作区根与 reattach 钩子；dsh——exec-host 定名与 files API 64KiB 分块、SSH bootstrap 收拢；hermes——MCP manage_connections 统一安装、插件安装能力显式同意；pi——MCP stdio 关闭次序与 Windows 进程树清理、重载命运与逐步容纳；opencode——MCP 重启识别与 schema 键序。
 
 **检查点**：形态；能改变什么；失败模式；重载语义；版本兼容方式。
 
@@ -556,7 +556,7 @@ flowchart TD
 - 选项 B 按类型脱敏：凭据、密钥、内联媒体按类型替换。例：hermes——共享指标带用户选择加入，敏感内容不进统计。条件是有类型标注；代价是漏标就漏记。
 - 选项 C 只记 ID 与计数：内容不留。例：代价场景——出了问题只能看到"第 42 次调用失败"，看不到内容，无法复盘。代价是无法复盘内容。
 
-**各项目的选择**：pi——trace 加 span 加契约化 schema，trace 随任务持久化。codex——完整输入留档、关键路径分采样与压缩、MCP 连接按服务器分别计量启动耗时。openclaw——关键路径归因。hermes——共享指标带用户选择加入、每日快照数出群聊与托管方。opencode——事件编码失败时宁可全体重连。openclaw——用量 SQL 概览只读可能拥有报表的行、每行只解码要读的字段，超大转录记录单独设防；分页以会话键作唯一排序键恰好页大小，空表读为空、无属主窗口计入合计；codex——回合元数据体系（subagent 活动、生成图片、转向输入、搜索明细），遥测借道托管网关。
+**各项目的选择**：pi——trace 加 span 加契约化 schema，trace 随任务持久化。codex——完整输入留档、关键路径分采样与压缩、MCP 连接按服务器分别计量启动耗时。openclaw——关键路径归因。hermes——共享指标带用户选择加入、每日快照数出群聊与托管方。opencode——事件编码失败时宁可全体重连。openclaw——用量 SQL 概览只读可能拥有报表的行、每行只解码要读的字段，超大转录记录单独设防；分页以会话键作唯一排序键恰好页大小，空表读为空、无属主窗口计入合计；codex——回合元数据体系（subagent 活动、生成图片、转向输入、搜索明细），遥测借道托管网关。codex——费用限额读取与 70/85 警告、回合元数据工具卡片与文件编辑摘要；pi——composer 指标与排队消息收回。
 
 **检查点**：粒度；归因方式；成本口径；脱敏范围。
 
@@ -669,7 +669,7 @@ flowchart TD
     SVC --> DB["持久化存储"]
 ```
 
-**各项目的选择**：codex——本地服务、schema 生成、远程 exec-server。openclaw——单网关加节点（能力声明、配对审批）。opencode——本地服务加 schema 生成、客户端反向暴露 MCP 工具、环境构造统一入口、worker 拉模式、托管运行时闲置工作区挂起。hermes——本地服务，客户端自报身份。pi——四种接入形态（TUI、打印、JSON 事件流、RPC），启动对话框按程序状态协议上报阻塞原因。opencode——终端经 OSC 7577 报告可恢复的进程，恢复令牌启动时从环境取走；Code Mode REPL 并发单元格、空闲 TTL 驱逐（主会话 30 分钟、subagent 5 分钟）；pi——p4 插件群维护机器连接表，登出页脚本经 nonce 注入、拒绝登录按 hello 编号受理。hermes——device="user" 远程设备授权全链路（粘性路由、同意卡、DeviceEnvironment），dashboard 会话令牌改一次性启动链接，连接级 presence 上报 active_clients；opencode——远程访问策略与 env_secrets 拒载，Rust 界面四特性毕业，定时任务 core 调度实现；pi——Radius 登录与 SSH 主机托管密钥，vault 换可插拔后端，会话按首条消息命名。
+**各项目的选择**：codex——本地服务、schema 生成、远程 exec-server。openclaw——单网关加节点（能力声明、配对审批）。opencode——本地服务加 schema 生成、客户端反向暴露 MCP 工具、环境构造统一入口、worker 拉模式、托管运行时闲置工作区挂起。hermes——本地服务，客户端自报身份。pi——四种接入形态（TUI、打印、JSON 事件流、RPC），启动对话框按程序状态协议上报阻塞原因。opencode——终端经 OSC 7577 报告可恢复的进程，恢复令牌启动时从环境取走；Code Mode REPL 并发单元格、空闲 TTL 驱逐（主会话 30 分钟、subagent 5 分钟）；pi——p4 插件群维护机器连接表，登出页脚本经 nonce 注入、拒绝登录按 hello 编号受理。hermes——device="user" 远程设备授权全链路（粘性路由、同意卡、DeviceEnvironment），dashboard 会话令牌改一次性启动链接，连接级 presence 上报 active_clients；opencode——远程访问策略与 env_secrets 拒载，Rust 界面四特性毕业，定时任务 core 调度实现；pi——Radius 登录与 SSH 主机托管密钥，vault 换可插拔后端，会话按首条消息命名。codex——云端可见线程预加载与草稿可编辑、语音终端间交接与密封取消、exec-server 默认并发 32；dsh——被人接管终端的 handBack、Device Hub 设备名册、开发者工具底部面板与 Slots 页签、侧聊边界；opencode——machines wire-v4 通道复用、cli-rs 关停期限与终端 keepalive、企业身份三键转正；pi——TUI 自适应帧间隔、Radius 事物按 key 保管、macOS 更新器状态机；hermes——api_server 回合并入 unattended_mode、webhook 投递身份从签名内容构造、Slack 排队 slash 私有车道、scale-to-zero 挂起核算脱离工作。
 
 **检查点**：状态位置；协议定义与版本；客户端能力边界；离线恢复；远程执行接入方式。
 
@@ -716,3 +716,4 @@ flowchart TD
 - 2026-12-07 增量融入：openclaw 压缩结构化检查点、工具清单整场稳定、投影按行键发布、插件安装先验收后 npm；hermes 压缩提前到缓存过期前、ty/tsrs 原生检查器、force 也跑硬底线、worktree 原地重建、宿主可调用对象跨进程；dsh 压缩指令四要点化、工具执行环境声明、CUA 系统输入四档、SQLite 每事件一行、MCP 启动等待。
 - 2026-12-08 增量融入：openclaw sessions_send 默认无等待与零等待并入运行回合、云 worker 工具调用过网关准入（fail-closed）、context-engine 提示词权威声明、空闲压缩、fork 续接 Responses 响应链、durable 按宿主能力自动启用与 yield 运行重启唤醒保管、云 worker 启动管线重排、模型路由重算成本削减、插件重载数据库代码、Knowledge 纠正误判启发式删除、用量 worker 内存限制、更新器激活失败连败暂停；opencode artifact 提供方接口进插件包、session.interrupt 拆门槛、Code Mode REPL 并发与 TTL 驱逐、OSC 7577、插件 OAuth 错误保留、自动化子代理可选模型；pi codemode api() 工具发现（实验性）与命名规则与子代理预装、supportsTemperature 三档、SessionParts、机器连接表与登出页编号；codex 压缩钩子窗口按会话模型标注；hermes 更新取消强制提交原子门、serve 默认进网关。
 - 2026-12-10 增量融入：openclaw 群聊未指名轮次 Decision 参与判定、NATIVE_THREAD_BUSY 忙重试契约、agents_wait 合一、Code Mode 纯文本渲染、context engine 配置性失败退回内建引擎、空闲压缩 prepared 摘要可靠性、轮指令引用续期扩展到 Anthropic Messages、Full access 同意持久化跨审批路径、SYSTEM_RUN_DENIED 失败结算、云 worker prepared reserve 采纳、Notion Scribe、转录快照滚动摘要与数据库版本拒绝、用量 SQL 恰好页大小、协议 validator 移出源码树、env.vars 热更新；hermes device="user" 远程设备授权全链路、@ 引用只认发送者文本、deny fail-closed、config last-good 三级恢复、SessionStore 条带锁、state.db 长读旁路、压缩回复锚与摘要服务器故障中止、/steer 票据化、MCP issuer 绑定与插件发布 CAS、技能 symlink 安全编辑、worktree 孤儿分支按属主回收、cron 静默回合不进记忆；codex 审批默认调回人工、音频历史解码 budget 压缩、Code Mode 动态工具 schema、回合元数据体系、遥测借道托管网关、自动压缩后首请求带 steer；opencode AI 包出口收敛与 isRetryable 统一、模型 identities、MCP Apps 网关与连接池、远程访问策略、Rust 界面毕业、定时任务 core 调度；pi supportsTemperature 跨适配器强制整体回退（收回 Anthropic Messages 单路布尔两态）、Radius 与 SSH 主机、@ 提及铺开、vault 可插拔后端、会话按首条消息命名。
+- 2026-12-13 增量融入：codex Persistent 模式、按套餐默认模型与线程试用、权限与工作区根按线程保存、item 修订号与 resume 重放、沙箱写限定与元数据保护、Guardian 弹性保留与 p_deny 整数、skill 目录布局、插件物化 crate、hooks 工作区根与 reattach、AGENTS.md 注入次序、WebSocket 回退冷却、语音终端交接、云端线程预加载、exec-server 并发 32、子线程空闲卸载、费用限额警告；dsh CUA 委派授权、Windows 输入空隙、窗口活动合并、视觉反馈层与 computer-use 技能、PTC disableNodeApi、exec-host files API 与 SSH bootstrap 与终端 handBack、声明式 agents 移除、预设补选、session-projection 两趟契约、ZIP64 导入、Device Hub、开发者工具面板与侧聊；openclaw 限流定时重试、重试时刻表、无回退停滞重试、Google Ultra 计划拒绝、harness 失败原因进历史、认证失败恢复、subagent 时序三处、ACP 完成事件重试、子结果保存恢复四处、遗留命令通告、reload 后 spawn、后代归档与 drain/Stop 跳过、Antigravity 受限 subagent、worker 工具 opt-in；hermes 预备压缩默认开与原生 checkpoints、one-shot 后台完成、ConfigStore 分层读取、SessionStore 锁调和、MCP 统一安装、插件能力显式同意、cron fail closed、webhook 身份构造、Slack 私有车道、SDK 重定向拒绝与环境扣留、Docker 守卫、FileLedger、scale-to-zero 核算；pi Anthropic OAuth 工具名映射、llama.cpp 思考分档、whenBusy 三档、pending 命名空间、TUI 帧间隔、durable codemode、MCP stdio 关闭次序、p4 公开契约与 subagent 工具、键控 make、AGENTS.md 路径键控、@ 搜索走守护进程、Radius 按 key、macOS 更新器状态机；opencode ai-rs 独立发布、@opencode/ai v1 收拢、OpenAI Responses 前沿协议、Code Mode 快照加固、Go 订阅接入、automations 状态机、MCP 重启识别与 schema 键序、session_tools、machines wire-v4、目录损坏恢复、企业身份三键、托管结果原样重放。
