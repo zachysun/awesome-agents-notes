@@ -4,17 +4,17 @@
 |---|---|
 | 协议 | MIT |
 | 主语言 | TypeScript |
-| 笔记基准 | commit `f70c9e5`（2026-12-10） |
+| 笔记基准 | commit `dfb82fa`（2026-12-15） |
 
 Supermemory 自我定位是"State-of-the-art memory and context engine for AI"（`README.md:10`），GitHub star 约 3.1 万，在记忆类项目里排前四。它卖两件事：记忆（从用户数据里形成可复用的用户画像和事实）和上下文（把相关内容压缩后注入模型上下文），README 里给出的指标是 "95% Recall@15 with a 99.4% context reduction"（`README.md:32-33`）。
 
 读这份笔记前必须知道一个事实：**记忆引擎本体不在这个仓库里**。官方自托管文档写明："The SDKs and other components in the public repository are open source; the downloadable self-hosted server binary is built from a separate, non-public codebase"（`apps/docs/self-hosting/overview.mdx:20`）。仓库里开源的是三样东西：MCP（Model Context Protocol，模型接外部工具的标准协议）服务端全套源码（`apps/mcp`）、面向各 AI 框架的接入胶水（`packages/tools`）、引擎数据模型的类型镜像（`packages/validation`），外加一套非常细致的官方文档（`apps/docs`）。这决定了这篇笔记的读法：它一半讲代码，一半讲"从接口契约和数据模型反推引擎的设计判断"，每个论断会注明证据来自代码还是文档。
 
-这份笔记按问题组织，不按 supermemory 的开发时间线：每个问题讲清 supermemory 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `a619e27`（2026-10-29），跟进到 commit `f70c9e5`（2026-12-10）。
+这份笔记按问题组织，不按 supermemory 的开发时间线：每个问题讲清 supermemory 现在是怎么解的、为什么这么解、代价是什么。项目演进过程放在文末修订记录里。笔记起于 commit `a619e27`（2026-10-29），跟进到 commit `dfb82fa`（2026-12-15）。
 
 ## 它要解决什么问题
 
-记忆类产品要同时满足两种相互冲突的期待：写入立刻可查（用户刚说的话马上能被引用）和记忆质量高（从大量历史里提炼出的画像稳定、不碎片化）。前者要求写入快，后者要求加工慢——好画像需要把相关内容放在一起看，而不是逐条孤立处理。supermemory 的答案是把一次写入拆成两个阶段：第一阶段保证"可搜"（切块、嵌入、建索引，分钟级），第二阶段叫 dreaming（异步的记忆形成，把相关内容分批聚合后提炼），用户先得到能检索的内容，稍后得到成形的记忆。
+记忆类产品要同时满足两种相互冲突的期待：写入立刻可查（用户刚说的话马上能被引用）和记忆质量高（从大量历史里提炼出的画像稳定、不碎片化）。前者要求写入快，后者要求加工慢——好画像需要把相关内容放在一起看，逐条孤立处理只会产出碎片。supermemory 的答案是把一次写入拆成两个阶段：第一阶段保证"可搜"（切块、嵌入、建索引，分钟级），第二阶段叫 dreaming（异步的记忆形成，把相关内容分批聚合后提炼），用户先得到能检索的内容，稍后得到成形的记忆。
 
 第二个问题是接入。记忆能力要进模型应用，路径很多（MCP、框架中间件、SDK），每条路径都要解决同样几个问题：检索结果怎么注入提示词、注入多少、谁负责把对话回写。supermemory 在 `packages/tools` 里把这套接入逻辑做成了可复用的中间件，下文"检索与注入"一节展开——这是开源代码里信息密度最高的部分。
 
@@ -32,9 +32,9 @@ Bun + Turbo 管理的 monorepo（`package.json:16` 用 Bun，不用 npm/pnpm）�
 
 一次 `add` 请求进来，引擎按状态机推进（状态定义在代码里，`packages/validation/schemas.ts:26-36`）：`queued → extracting → chunking → embedding → indexing → done`（或 `failed`），每一步的起止和错误都有记录（`ProcessingStepSchema`，`schemas.ts:38-47`）。到 `done` 为止是第一阶段：内容完成切块和索引，用 `searchMode: "chunks"` 已经能查到原文（文档证据，`apps/docs/concepts/how-it-works.mdx:93-101`）。
 
-第二阶段 dreaming 在文档 done 之后异步进行（文档证据，`how-it-works.mdx:115-126`）：引擎把相关内容分批聚合成"连贯单元"，喂给记忆模型提炼事实、更新用户画像、建图谱关系。两种模式：`dynamic`（默认，跨文档聚合，质量高但慢——新建的 namespace 可能几分钟内查不到任何记忆）和 `instant`（单文档立即提取，快但每文档多计一次操作费，`apps/docs/ingestion/add-memories.mdx:285-292`）。状态机对应多一个 `dreamingStatus` 字段（`apps/mcp/src/server/client/index.ts:47`）。
+第二阶段 dreaming 在文档 done 之后异步进行（文档证据，`how-it-works.mdx:115-126`）：引擎把相关内容分批聚合成"连贯单元"，喂给记忆模型提炼事实、更新用户画像、建图谱关系。两种模式：`dynamic`（默认，跨文档聚合，质量高但慢——新建的 namespace 可能几分钟内查不到任何记忆）和 `instant`（单文档立即提取，快但每文档多计一次操作费，`apps/docs/ingestion/add-memories.mdx:285-292`）。状态机对应多一个 `dreamingStatus` 字段（`apps/mcp/src/server/client/index.ts:53`）。
 
-这个"两阶段"判断的工程含义值得展开：记忆形成需要跨文档视野，这是它无法做进同步请求里的根本原因（单文档的孤立提取产出的就是碎片）。代价是写入方要管理两个状态、轮询两次；supermemory 把这个复杂度显式暴露给调用方，而不是假装一次 add 全部完成。
+这个"两阶段"判断的工程含义值得展开：记忆形成需要跨文档视野，这是它无法做进同步请求里的根本原因（单文档的孤立提取产出的就是碎片）。代价是写入方要管理两个状态、轮询两次；supermemory 把这个复杂度显式暴露给调用方，没有假装一次 add 全部完成。
 
 写入还有一条产品级分叉：`taskType: "memory"`（默认，走完整记忆处理管道）和 `"superrag"`（只切块嵌入建索引，跳过记忆形成，价格 5 倍便宜）（文档证据，`apps/docs/concepts/super-rag.mdx:32-74`）。同一个引擎卖两种业务，按任务类型计费——"记忆"和"检索增强"在这里被明确当成两种产品。
 
@@ -42,20 +42,20 @@ Bun + Turbo 管理的 monorepo（`package.json:16` 用 Bun，不用 npm/pnpm）�
 
 以下字段出自 `packages/validation/schemas.ts`（引擎内部模型的镜像，证据等级：代码但非 API 规范）：
 
-- **Document**（`:61-101`）：原始内容、摘要、状态、处理元数据。有两个值得注意的细节：`contentHash`（内容哈希，支撑增量写入的变更检测）；`summaryEmbedding` 和 `summaryEmbeddingNew` **两份向量字段并存**（`:92-95`）——换嵌入模型时新旧两代向量共存，平滑迁移而不是停机重嵌。
+- **Document**（`:61-101`）：原始内容、摘要、状态、处理元数据。有两个值得注意的细节：`contentHash`（内容哈希，支撑增量写入的变更检测）；`summaryEmbedding` 和 `summaryEmbeddingNew` **两份向量字段并存**（`:92-95`）——换嵌入模型时新旧两代向量共存，平滑迁移、避免停机重嵌。
 - **Chunk**（`:106-124`）：文本块，向量字段同样新旧两代（`:115-120`），另有 `matryokshaEmbedding`（Matryoshka 嵌入，一种可截断的嵌套向量表示——同一向量取前一半维度也能用，检索时可按算力选精度）。
-- **MemoryEntry**（`:242-279`）：一条记忆。除了内容和嵌入，有三个结构性设计：版本链（`version`/`parentMemoryId`/`rootMemoryId`/`isLatest`，`:250-253`）——记忆被修正时生成新版本挂到链上，检索默认只取 `isLatest`，历史可审计；关系字段（`memoryRelations`，取值 `updates`/`extends`/`derives`，`:239-256`）——记忆之间不是孤立的行，而是有"更新/扩展/派生"语义的边；遗忘字段（`isForgotten`/`forgetAfter`/`forgetReason`，`:262-266`）——软删除是数据模型的一部分。
+- **MemoryEntry**（`:242-279`）：一条记忆。除了内容和嵌入，有三个结构性设计：版本链（`version`/`parentMemoryId`/`rootMemoryId`/`isLatest`，`:250-253`）——记忆被修正时生成新版本挂到链上，检索默认只取 `isLatest`，历史可审计；关系字段（`memoryRelations`，取值 `updates`/`extends`/`derives`，`:239-256`）——记忆之间靠"更新/扩展/派生"语义的边相连；遗忘字段（`isForgotten`/`forgetAfter`/`forgetReason`，`:262-266`）——软删除是数据模型的一部分。
 - **Space**（`:218-237`）：隔离单元，通过 `containerTag` 与旧概念兼容。
 
 ## 检索与注入
 
 检索 API：`POST /ns/{namespace}/search`（文档证据，`apps/docs/recall/search.mdx:57-61`）。关键参数：`searchMode` 默认 `hybrid`（记忆和原文块一起搜，可选只搜其一）；`threshold` 默认 0.3；`rerank` 支持 `order`（重排序，约加 100ms）和 `aggregate`（文档证据，`search.mdx:103-122,176-193`）；`rewriteQuery` 自动多路改写查询再合并；`filter` 是可嵌套到 5 层的元数据表达式（`:150-171`）；`include.forgotten` 可以把已遗忘的记忆显式召回（`:203`）。返回项带 `memory` 或 `chunk` 字段区分命中来源，图谱关系（parents/children/siblings）通过 `include.related` 带出。
 
-图谱的完整视图另有专门的读取通道：MCP 的 fetch-graph-data 工具从 `/ns/{namespace}/graph` 拉取整个 namespace 的节点和边——节点分 document、memory 两类，`source` 边从文档指向由它派生的记忆，其余边是记忆关系；工具内部把节点边折叠回"文档带嵌套记忆"的形状再返回（`apps/mcp/src/server/client/index.ts:177`）。这条路由是 v5 尚未写进 SDK 的隐藏接口（注释原话 "The namespace graph feed is a hidden v5 route, so it isn't in the SDK"，`index.ts:380`），分页用 cursor 而不是页码（`index.ts:381`）。memory 节点上原样带着版本链与遗忘字段（version/parentMemoryId/rootMemoryId/isForgotten 等），数据模型一节描述的 schema 在图接口上得到印证。
+图谱的完整视图另有专门的读取通道：MCP 的 fetch-graph-data 工具从 `/ns/{namespace}/graph` 拉取整个 namespace 的节点和边——节点分 document、memory 两类，`source` 边从文档指向由它派生的记忆，其余边是记忆关系；工具内部把节点边折叠回"文档带嵌套记忆"的形状再返回（`apps/mcp/src/server/client/index.ts:222`）。这条路由是 v5 尚未写进 SDK 的隐藏接口（注释原话 "The namespace graph feed is a hidden v5 route, so it isn't in the SDK"，`index.ts:451`），分页用 cursor，不用页码（`index.ts:453,461`）。memory 节点上原样带着版本链与遗忘字段（version/parentMemoryId/rootMemoryId/isForgotten 等），数据模型一节描述的 schema 在图接口上得到印证。
 
 这条图谱读取通道现在有了面向自建前端的开箱封装（PR 1919）：memory-graph 组件包 0.3.0 附带 `fetchMemoryGraph`，在你的服务端执行，跟随 cursor 至多 20 页拉完整个 namespace 的图（`MAX_PAGES`，`packages/memory-graph/src/server.ts:23,35-73`），API key 只留在服务端；`graphPageToDocuments`（`packages/memory-graph/src/graph-page.ts:9-61`）做与 MCP 工具同样的折叠。组件新增 `endpoint` prop，直接向你提供的路由 POST 取数，返回文档数组或原始图页都能渲染（`packages/memory-graph/src/components/memory-graph.tsx:93-113`）。
 
-MCP 的 search_memory 工具与检索 API 同语义：一次查询同时返回命中的记忆与命中的文档段落（PR 1953）。两类命中出自同一个搜索响应，按返回项带 `memory` 还是 `chunk` 字段分拣（`apps/mcp/src/server/client/index.ts:312-329`）；记忆条目封顶 10 条、段落封顶 5 条、单段截到 2000 字符、相似度阈值 0.6（常量 `client/index.ts:27-30`）。文本回复里段落始终列出，结构化的 `passages` 字段只在调用方传 `includeStructuredPassages` 时附带（`apps/mcp/src/server/tools/search-memory.ts:26-30`，拼装在 `:87`）。工具描述给宿主定了一条使用规则：只有记忆条目带可遗忘的记忆 ID，段落没有——要按段落里的内容遗忘事实，得先在同空间用 list_memories 找到对应记忆再调 forget_memory（`search-memory.ts:40-44`）。
+MCP 的 search_memory 工具与检索 API 同语义：一次查询同时返回命中的记忆与命中的文档段落（PR 1953）。两类命中出自同一个搜索响应，按返回项带 `memory` 还是 `chunk` 字段分拣（`apps/mcp/src/server/client/index.ts:360-380`）；记忆条目封顶 10 条、段落封顶 5 条、单段截到 2000 字符、相似度阈值 0.6（常量 `client/index.ts:27-30`）。文本回复里段落始终列出，结构化的 `passages` 字段只在调用方传 `includeStructuredPassages` 时附带（`apps/mcp/src/server/tools/search-memory.ts:26-30`，拼装在 `:87`）。工具描述给宿主定了一条使用规则：只有记忆条目带可遗忘的记忆 ID，段落没有——要按段落里的内容遗忘事实，得先在同空间用 list_memories 找到对应记忆再调 forget_memory（`search-memory.ts:40-44`）。
 
 开源代码里最有学习价值的是 `packages/tools` 的 `withSupermemory` 中间件——"带记忆的对话"完整流程，六步：
 
@@ -68,7 +68,7 @@ flowchart TD
     E --> F["响应后：整轮对话格式化<br/>用同一个 id 回写成文档<br/>（同 id = 同文档，dreaming 固定 instant）"]
 ```
 
-几个细节的用意：画像（profile）和检索在第一轮并行取，因为画像不依赖查询——"用户叫我什么名字"这种与查询语义无关的事实必须常驻上下文，不能指望检索命中（文档证据，`apps/docs/concepts/user-profiles.mdx:47-67`）；画像分 static（长期稳定）/dynamic（近期状态）两层，另有按主题的 buckets 第三轴（`:75-113`），两个维度独立演进；注入的内容放进固定标签并整体替换旧块，多轮对话不会重复堆叠记忆块（`packages/tools/src/shared/memory-context.ts:1-41`）；回写固定用 `dreaming: "instant"` 且重试次数显式设为 0（注释原话："Retrying a committed mutation can turn its success into a misleading not-found result"，`apps/mcp/src/server/client/index.ts:283-293`）——对话回写失败不重试，宁可丢一轮对话也不冒重复写入的风险。检索在关键路径上也不重试（`packages/tools/src/shared/memory-client.ts:39-43`），带超时中止。
+几个细节的用意：画像（profile）和检索在第一轮并行取，因为画像不依赖查询——"用户叫我什么名字"这种与查询语义无关的事实必须常驻上下文，不能指望检索命中（文档证据，`apps/docs/concepts/user-profiles.mdx:47-67`）；画像分 static（长期稳定）/dynamic（近期状态）两层，另有按主题的 buckets 第三轴（`:75-113`），两个维度独立演进；注入的内容放进固定标签并整体替换旧块，多轮对话不会重复堆叠记忆块（`packages/tools/src/shared/memory-context.ts:1-41`）；回写固定用 `dreaming: "instant"` 且重试次数显式设为 0（注释原话："Retrying a committed mutation can turn its success into a misleading not-found result"，`apps/mcp/src/server/client/index.ts:316-330`）——对话回写失败不重试，宁可丢一轮对话也不冒重复写入的风险。检索在关键路径上也不重试（`packages/tools/src/shared/memory-client.ts:39-43`），带超时中止。
 
 中间件有三种模式：`profile`（只注入画像，最省）、`query`（画像加按查询检索）、`full`（文档证据，`packages/tools/src/vercel/middleware.ts:207-214`）；另有独立的记忆持久化开关 `addMemory`，默认 `always`（每个结束的轮次后台回写），设 `never` 就只读不写（`vercel/middleware.ts:215-220`、`openai/middleware.ts:125-130`）。
 
@@ -95,7 +95,7 @@ Python 侧的两个 SDK 沿用同一套语义，各自的框架约束带来不�
 
 ## 隔离与多租户
 
-隔离主键是 namespace（v3/v4 时代叫 containerTag）：它在 API 里是 URL 路径的一段（`/ns/{namespace}/...`），一次请求只碰一个 namespace（文档证据，`apps/docs/concepts/container-tags.mdx:98-109`）。隔离强度值得注意：**每个 namespace 一个独立向量索引**，"no shared index to filter through, which is why isolation is strict rather than best-effort"（`:64`）——不是共享索引加过滤条件，而是物理分开，过滤永不跨界（`apps/docs/concepts/multi-tenancy.mdx:14-22`）。namespace 支持冒号分层（`org:acme:user:john`，`:74-94`），权限密钥可以限定不能跨 namespace（`how-it-works.mdx:164`）。MCP 侧的会话状态存在 Durable Object（Cloudflare 的有状态对象存储）里，按"组织 + 用户"键控（`apps/mcp/src/server/space-state.ts:1-27`）。Python 侧两个 SDK 的隔离参数也统一成了 namespace：Pipecat 与 Agent Framework SDK 接受 `namespace` 参数，Pipecat 的旧名 `container_tag` 保留为弃用别名、首次使用发出 DeprecationWarning（PR 1959，`packages/pipecat-sdk-python/src/supermemory_pipecat/service.py:274,303`；Agent Framework 从连接配置读 namespace，`packages/agent-framework-python/src/supermemory_agent_framework/middleware.py:256`）。
+隔离主键是 namespace（v3/v4 时代叫 containerTag）：它在 API 里是 URL 路径的一段（`/ns/{namespace}/...`），一次请求只碰一个 namespace（文档证据，`apps/docs/concepts/container-tags.mdx:98-109`）。隔离强度值得注意：**每个 namespace 一个独立向量索引**，"no shared index to filter through, which is why isolation is strict rather than best-effort"（`:64`）——隔离靠物理分开的独立索引达成，过滤永不跨界（`apps/docs/concepts/multi-tenancy.mdx:14-22`）。namespace 支持冒号分层（`org:acme:user:john`，`:74-94`），权限密钥可以限定不能跨 namespace（`how-it-works.mdx:164`）。MCP 侧的会话状态存在 Durable Object（Cloudflare 的有状态对象存储）里，按"组织 + 用户"键控（`apps/mcp/src/server/space-state.ts:1-27`）。Python 侧两个 SDK 的隔离参数也统一成了 namespace：Pipecat 与 Agent Framework SDK 接受 `namespace` 参数，Pipecat 的旧名 `container_tag` 保留为弃用别名、首次使用发出 DeprecationWarning（PR 1959，`packages/pipecat-sdk-python/src/supermemory_pipecat/service.py:274,303`；Agent Framework 从连接配置读 namespace，`packages/agent-framework-python/src/supermemory_agent_framework/middleware.py:256`）。
 
 ## 持久化与恢复
 
@@ -103,7 +103,7 @@ Python 侧的两个 SDK 沿用同一套语义，各自的框架约束带来不�
 
 ## 扩展机制
 
-- **MCP**：`apps/mcp` 全套源码，工具覆盖增删查遗忘，按 namespace 隔离；工具按危险程度分四组标注——只读、破坏性、追加、设置（`apps/mcp/src/server/tools/annotations.ts:2-29`）。保存类操作（add_memory、save_memory、prepare-file-upload）标为非破坏的追加组，宿主端不会再把普通保存当危险操作要求确认（PR 1949）；forget_memory 保持破坏性标注（`annotations.ts:9-14`）。账户额度用尽后的重复调用在本地就地拒绝（PR 1966）：某次操作收到 402 计费拒绝后，同一令牌同一操作 60 秒内的再调用直接在服务端抛 402、不再请求 API——拒绝按"令牌+操作"键缓存（缓存上限 1000 条，满了整体清空后重记），新增、遗忘、检索、画像四类操作的入口都设有这道门，拒绝文案明确告诉模型"重试无济于事，停下向用户说明，充值后一分钟内恢复"（`apps/mcp/src/server/client/index.ts:33-37,576-589,598-606`，四个入口 `:295,317,342,387`）；限流 429 的报错文本会带上 `Retry-After` 头给出的等待秒数（`retryAfterSeconds`，`:139-148`，429 分支 `:169-172`）。
+- **MCP**：`apps/mcp` 全套源码，工具覆盖增删查遗忘，按 namespace 隔离；工具按危险程度分四组标注——只读、破坏性、追加、设置（`apps/mcp/src/server/tools/annotations.ts:2-29`）。保存类操作（add_memory、save_memory、prepare-file-upload）标为非破坏的追加组，宿主端不会再把普通保存当危险操作要求确认（PR 1949）；forget_memory 保持破坏性标注（`annotations.ts:9-14`）。账户额度用尽后的重复调用在本地就地拒绝（PR 1966）：某次操作收到 402 计费拒绝后，同一令牌同一操作 60 秒内的再调用直接在服务端抛 402、不再请求 API——拒绝按"令牌+操作"键缓存（缓存上限 1000 条，满了整体清空后重记），新增、遗忘、检索、画像四类操作的入口都设有这道门，拒绝文案明确告诉模型"重试无济于事，停下向用户说明，充值后一分钟内恢复"（`apps/mcp/src/server/client/index.ts:33-37,576-589,592-605`，四个入口 `:300,322,347,392`）；限流 429 的报错文本会带上 `Retry-After` 头给出的等待秒数（`retryAfterSeconds`，`:144-151`，429 分支 `:174-177`）。列表类工具还补上了翻页与长文档分段读取两块短板（PR 1974）：list_spaces 支持分页，`page`/`limit` 参数默认与上限都是每页 50，第一页必须显式传 `page: 1` 才拿得到结构化的 `pagination` 字段（currentPage/totalPages），`currentPage` 追上 `totalPages` 才算翻完（工具 schema 与描述 `apps/mcp/src/server/tools/list-namespaces.ts:14,22,26,29,38`，传了分页参数才附带 pagination `:45`，客户端按页取数的 `listNamespacePage` 在 `apps/mcp/src/server/client/index.ts:428-444`）；get_document 把长文档切成小份返回——每个结构化结果连同元数据控制在 24,000 字节 JSON 以内（约为 Claude Code 与 Codex 内联展示上限的一半，`apps/mcp/src/server/tools/types.ts:39` 与 `capResult` `:49-52`），首次调用传 `offset: 0`、之后原样复制返回的 `nextOffset` 游标续读直到其为 null，offset 按 UTF-16 码元计数、切片不拆开任何码点、文档里的非法孤代理按发送出去的 U+FFFD 计价，标题截 500 字节、摘要 4000 字节、space 描述 116 字节（按转义后的 JSON 计），工具描述明确要求调用方不要自行估算 offset、一律原样复制返回值（`apps/mcp/src/server/tools/get-document.ts:41-47,58`，offset 边界处理与 `toWellFormed` `:96-99,103,107`，游标返回 `apps/mcp/src/server/format.ts:184-186,215-221`，字节计价注释 `:21-22`）。两处都是活读取、没有快照语义：翻页或分段期间空间与文档变了，后一页可能跳过或重复条目、分段可能混着文档的两个版本（文档证据，`apps/docs/supermemory-mcp/mcp.mdx:72,74,76`）；没传分页参数的老调用拿不到新增字段，内置工具清单没刷新的旧客户端会在 schema 校验上报错。
 - **框架中间件**：`packages/tools` 五个入口，接入即得完整的记忆对话流程。
 - **Claude 记忆桥**：`claude-memory.ts` 把 Claude 原生 memory tool 的文件操作映射成 Supermemory 文档——路径强制 `/memories/` 前缀、文件名用 `cm_` 前缀可逆编码成文档 id（`packages/tools/src/claude-memory.ts:63-98`）。一个"把别人家的记忆接口翻译到自己引擎上"的干净范例。
 - **Connectors**：Google Drive、Gmail、Notion、GitHub 等 7 种数据源接入，OAuth（开放授权协议）凭证存 Connection 模型（文档证据，`apps/docs/connectors/overview.mdx:7-12`）。
@@ -113,7 +113,7 @@ OAuth 令牌进入 MCP 服务端还要过一道授权状态检查：验完签名
 
 ## 可观测性与评估
 
-开源侧有两个可看的点。一是请求级计量模型：`ApiRequestSchema`（`packages/validation/schemas.ts:181-216`）记录每次请求的耗时、token 数，以及两个有意思的字段——`tokensSaved` 和 `costSavedUSD`（`:196-200`）：上下文压缩替用户省了多少钱被当成一等指标记录。"记忆系统的价值"在这里被换算成了可对账的数字。二是 MCP 的遥测设计：PostHog 上报用无身份的 personless 哈希 id，与 API 侧共用同一套哈希，让 MCP 事件和 API 事件归到同一个 id（`apps/mcp/src/server/analytics.ts:47-55`）；能发出的内容被一个发送前钩子限定住——事件只留 `$mcp_tool_call`（工具调用）与 `$mcp_unknown_tool`（调用不存在的工具）两类，其余全部丢弃，属性按固定清单重建，出错时错误原文不出 Worker：API 错误文本可能回显用户输入，出站的只有按 HTTP 状态映射（400/422 归 invalid_input、401 归 unauthorized、429 归 rate_limited、5xx 归 server_error）或本地消息模式归并出的固定错误码加状态号，额度耗尽单独归为计费状态、不计入错误率（`metadataOnlyMcpEvent`，`analytics.ts:105-133`，状态映射 `:24-31`、消息模式 `:32-42`，工具结果经 `_meta` 把状态号带给 Worker，`apps/mcp/src/server/tools/types.ts:37,48`）（PR 1917）；自托管可设 `SUPERMEMORY_DISABLE_TELEMETRY=1` 关闭（文档证据，`self-hosting/overview.mdx:44`）。评测方面仓库带 LongMemEval/LoCoMo/ConvoMem 三个长对话记忆基准的说明文档（`apps/docs/memorybench/`），README 的分数声明出自这里。
+开源侧有两个可看的点。一是请求级计量模型：`ApiRequestSchema`（`packages/validation/schemas.ts:181-216`）记录每次请求的耗时、token 数，以及两个有意思的字段——`tokensSaved` 和 `costSavedUSD`（`:196-200`）：上下文压缩替用户省了多少钱被当成一等指标记录。"记忆系统的价值"在这里被换算成了可对账的数字。二是 MCP 的遥测设计：PostHog 上报用无身份的 personless 哈希 id，与 API 侧共用同一套哈希，让 MCP 事件和 API 事件归到同一个 id（`apps/mcp/src/server/analytics.ts:47-55`）；能发出的内容被一个发送前钩子限定住——事件只留 `$mcp_tool_call`（工具调用）与 `$mcp_unknown_tool`（调用不存在的工具）两类，其余全部丢弃，属性按固定清单重建，出错时错误原文不出 Worker：API 错误文本可能回显用户输入，出站的只有按 HTTP 状态映射（400/422 归 invalid_input、401 归 unauthorized、429 归 rate_limited、5xx 归 server_error）或本地消息模式归并出的固定错误码加状态号，额度耗尽单独归为计费状态、不计入错误率（`metadataOnlyMcpEvent`，`analytics.ts:105-133`，状态映射 `:24-31`、消息模式 `:32-42`，工具结果经 `_meta` 把状态号带给 Worker，`apps/mcp/src/server/tools/types.ts:57,66-72`）（PR 1917）；自托管可设 `SUPERMEMORY_DISABLE_TELEMETRY=1` 关闭（文档证据，`self-hosting/overview.mdx:44`）。评测方面仓库带 LongMemEval/LoCoMo/ConvoMem 三个长对话记忆基准的说明文档（`apps/docs/memorybench/`），README 的分数声明出自这里。
 
 ## Agent Loop
 
@@ -131,7 +131,7 @@ OAuth 令牌进入 MCP 服务端还要过一道授权状态检查：验完签名
 - **两阶段写入**（先索引后提炼）：任何"快速可用 + 高质量滞后"的需求都可以套：先交付便宜的那半（可检索），昂贵的加工异步补，状态分开暴露给调用方。
 - **画像与检索并行、画像不依赖查询**（`packages/tools/src/shared/memory-client.ts:28,45-59`）：注入上下文时区分"与查询无关但必须常驻的事实"（画像）和"按查询捞取的内容"（检索），两条路并行取。只靠检索会丢掉语义不相关但重要的记忆。
 - **注入块整体替换**（`shared/memory-context.ts:1-41`）：多轮对话反复注入记忆时，放进固定标签、每轮整体替换，是防止上下文重复堆积的最简单手段。
-- **提交类操作零重试**（`client/index.ts:221-231`）：重试只该用于幂等操作；会改变状态的调用失败就失败，重试可能把"成功"变成"看起来失败实际成功两次"。
+- **提交类操作零重试**（`client/index.ts:316-330`）：重试只该用于幂等操作；会改变状态的调用失败就失败，重试可能把"成功"变成"看起来失败实际成功两次"。
 - **新旧两代向量并存**（`schemas.ts:92-95,115-120`）：换嵌入模型不停机的平滑迁移方案：双写、灰度切换、旧的等压缩期过后清理。
 - **省下的钱当指标**（`schemas.ts:196-200`）：做上下文压缩或缓存的产品，把"替用户省了多少 token/费用"记成一等指标，价值汇报和容量规划都有据可依。
 
@@ -146,3 +146,4 @@ OAuth 令牌进入 MCP 服务端还要过一道授权状态检查：验完签名
 - 2026-12-07 基于 commit `df8f44b`（窗口含 PR 1917）补充：MCP 遥测限定为元数据出站——发送前钩子只放行工具调用两类事件、属性按固定清单重建、错误原文不出 Worker，只发按 HTTP 状态或消息模式归并出的固定错误码加状态号（PR 1917），相应改写"可观测性与评估"节的遥测描述。
 - 2026-12-09 基于 commit `71bbf57`（窗口含 PR 1966/1960）补充：账户额度用尽后的重复调用在 MCP 服务端本地就地拒绝——402 后同一令牌同一操作 60 秒内不再请求 API、拒绝文案指示模型停下说明（PR 1966），补入"扩展机制"节 MCP 条目；429 报错文本带上 `Retry-After` 等待秒数（同 PR），同节补入。同窗口的授权检查连接修复（PR 1960）不改已记录的行为，OAuth 段引用行号按新代码重核。
 - 2026-12-12 基于 commit `f70c9e5`（窗口含 PR 1979/1976/1972）补充：OAuth 授权状态检查的拒绝码在 `grant_revoked` 之外新增 `not_org_member`——用户离开令牌所属组织同样判定为拒绝、要求客户端重新登录（PR 1979），补入"扩展机制"节 OAuth 段；openai-sdk-python 的流式捕获改为只跟 index 0 的主选择、无主选择的流不保存空回复（PR 1976），补入"检索与注入"节 Python SDK 段；@supermemory/tools 兼容 openai SDK 5/6/7（PR 1972，依赖声明级，未展开）。同窗口的平台文档（组织级连接器凭据、namespace 指南等）无代码对应，未写入。
+- 2026-12-16 基于 commit `dfb82fa` 补充：MCP 列表类工具补齐翻页与长文档分段读取（PR 1974）——list_spaces 每页默认与上限 50、`pagination` 字段标注翻页进度，get_document 按每份 24,000 字节 JSON 切段、以 `nextOffset` 游标续读（offset 按 UTF-16 码元计数、不拆码点、孤代理转 U+FFFD、字段截断按转义 JSON 计），活读取无快照语义，补入"扩展机制"节 MCP 条目；窗口其余提交为文档、livekit 中间件与 CI，均不写入。因 client/index.ts 多处插入，全篇 client 引用行号按新代码重核。
